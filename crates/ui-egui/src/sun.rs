@@ -89,6 +89,11 @@ impl BimApp {
         };
         let (was_rome, was_offset) = (rome, offset);
         let (mut set_place, mut maps, mut earth_out, mut earth_in) = (false, false, false, false);
+        // True north: the active location's angle, typed here or read off the compass roses of the drawing under the plan.
+        let was_north = sun::true_north(&m);
+        let mut north = was_north;
+        let (mut set_north, mut read_north) = (false, false);
+        let has_drawing = m.elements.values().any(|e| matches!(e, Element::Underlay(_)));
         let mut day_of_year = (now.day.number() - Day { year: now.day.year, month: 1, day: 1 }.number() + 1) as u32;
         let year_days =
             (Day { year: now.day.year, month: 12, day: 31 }.number() - Day { year: now.day.year, month: 1, day: 1 }.number() + 1) as u32;
@@ -110,6 +115,17 @@ impl BimApp {
                     .add_sized([260.0, 20.0], TextEdit::singleline(&mut typed).hint_text("44.40651, 8.93386"))
                     .on_hover_text(t("Paste what Google Maps copies on a right click, or degrees, minutes and seconds"));
                 set_place = r.lost_focus() && typed.trim() != shown_place;
+                ui.horizontal(|ui| {
+                    ui.label(t("True north"));
+                    let r = ui
+                        .add(DragValue::new(&mut north).range(0.0..=360.0).speed(0.5).max_decimals(2).suffix("°"))
+                        .on_hover_text(t("Degrees from project north to true north, clockwise"));
+                    set_north = r.drag_stopped() || (r.changed() && !r.dragged());
+                    read_north = ui
+                        .add_enabled(has_drawing, egui::Button::new(t("Read from the drawing")))
+                        .on_hover_text(t("Takes true north from the compass roses of the drawing under the plan"))
+                        .clicked();
+                });
                 ui.horizontal(|ui| {
                     maps = ui.add_enabled(place.is_some(), egui::Button::new(t("Open in Google Maps"))).clicked();
                     earth_out = ui.button(t("Export to Google Earth...")).clicked();
@@ -154,6 +170,15 @@ impl BimApp {
         self.sun.typed = Some(typed.clone()).filter(|t| *t != shown_place && !set_place);
         if set_place && self.run("sun_settings", json!({"place": typed.trim()})).is_some() {
             self.sun.typed = None;
+        }
+        if set_north && (north - was_north).abs() > 1e-9 {
+            self.run("location", json!({"name": m.coordinates.active, "angle": north}));
+        }
+        if read_north && let Some(r) = self.run("cad_north", json!({"apply": true})) {
+            let angle = r["angle"].as_f64().unwrap_or_default();
+            let roses = r["roses"].as_array().map_or(0, Vec::len).to_string();
+            let text = crate::lang::tf("True north {}°, read from {} compass roses", &[&format!("{angle:.1}"), &roses]);
+            self.status = crate::Status { text, error: false };
         }
         if rome != was_rome || (!rome && offset != was_offset) {
             let clock = if rome {

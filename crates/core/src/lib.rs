@@ -167,6 +167,8 @@ pub mod pen;
 pub mod phasing;
 pub mod places;
 #[cfg(test)]
+mod north_rose_tests;
+#[cfg(test)]
 mod plan_anchor_tests;
 pub mod plumbing;
 #[cfg(test)]

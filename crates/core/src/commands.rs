@@ -472,6 +472,13 @@ other_files(
         cad_ground,
     ),
     edit(
+        "cad_north",
+        ui_msg!("CAD North"),
+        &[],
+        "{underlay?, part?, apply?} true north read off the compass roses the drawings under the plan draw (`underlay`'s,          or every one's), and reported          without changing the project unless `apply` asks for it. A rose is a letter N (or NORD) with lines drawn round          it, within eight times the letter's height: its north is the way the letter is turned where it is written along          the arrow, else the way from the rose's middle to its tip nearest the letter. Each rose is given (`roses`:          `at`, `north`, degrees clockwise from project north as a location's `angle` is, `part`, `lettering`); one          in a plan stood under another floor's (`cad_anchor`) is turned with it, and one in an elevation, a section or a          detail is left out. `angle` is the roses' middle one and `spread` how far apart they lie; with parts said,          the roses in plans and the site plan are the ones taken, and `part` takes only that part's. `apply` sets the          active location's angle to true north (`location`), which the sun and the IFC's true north follow, and          refuses where the roses disagree by more than two degrees, saying which part to take",
+        cad_north,
+    ),
+    edit(
         "cad_floor",
         ui_msg!("CAD Floor"),
         &[],
@@ -6161,6 +6168,100 @@ fn cad_roof(s: &mut Session, p: &Value) -> R {
 /// further off is the storey underneath and no slab.
 const SLAB_THIN: f64 = 100.0;
 const SLAB_THICK: f64 = 1000.0;
+
+/// How far apart the roses `cad_north` takes may lie and still say one north, degrees.
+const ROSES_AGREE: f64 = 2.0;
+
+fn cad_north(s: &mut Session, p: &Value) -> R {
+    use crate::model::PartKind;
+    let c = "cad_north";
+    only(c, p, &["underlay", "part", "apply"])?;
+    // The drawing said, or every one under a plan: a survey linked once for each floor is the same sheet, and its roses
+    // all say the same north.
+    let drawings: Vec<crate::model::Underlay> = match p.get("underlay") {
+        v if !absent(v) => vec![chosen_underlay(c, &s.model, p, "read")?.1],
+        _ => s.model.elements.values().filter_map(|e| if let Element::Underlay(u) = e { Some(u.clone()) } else { None }).collect(),
+    };
+    if drawings.is_empty() {
+        chosen_underlay(c, &s.model, p, "read")?;
+    }
+    let wanted = match string(c, p, "part")? {
+        Some(name) => Some(drawings.iter().find_map(|u| part_of(c, u, &name).ok()).ok_or_else(|| {
+            bad(c, format!("no drawing under a plan has a part `{name}`"))
+        })?),
+        None => None,
+    };
+    let apply = flag(c, p, "apply")?;
+    let inside = |part: &crate::model::CadPart, q: P2| {
+        let [sw, ne] = part.region;
+        q.0 >= sw.0 && q.0 <= ne.0 && q.1 >= sw.1 && q.1 <= ne.1
+    };
+    let mut roses = Vec::new();
+    let mut taken: Vec<f64> = Vec::new();
+    let mut left_out = 0;
+    for (u, rose) in drawings.iter().flat_map(|u| crate::underlay::roses(&s.model, u).into_iter().map(move |r| (u, r))) {
+        let part = u.parts.iter().find(|part| inside(part, rose.at));
+        if let Some(w) = &wanted
+            && part.is_none_or(|part| part.name != w.name)
+        {
+            continue;
+        }
+        let kind = part.map(|part| part.kind);
+        if matches!(kind, Some(PartKind::Elevation | PartKind::Section | PartKind::Detail)) {
+            left_out += 1;
+            continue;
+        }
+        // A plan stood under another floor's is turned with it, and so is its north.
+        let turn = part.filter(|part| part.kind == PartKind::Plan).and_then(|part| part.anchor).map_or(0.0, |a| a.turn().to_degrees());
+        let north = (rose.north - turn).rem_euclid(360.0);
+        taken.push(north);
+        roses.push(json!({
+            "at": [hundredth(rose.at.0), hundredth(rose.at.1)],
+            "north": hundredth(north),
+            "part": part.map(|part| part.name.clone()),
+            "underlay": u.name,
+            "lettering": rose.lettering,
+        }));
+    }
+    // The middle one, and how far the others lie from it, round the circle.
+    let off = |a: f64, b: f64| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs();
+    let middle = taken.iter().copied().min_by(|a, b| {
+        let total = |x: f64| taken.iter().map(|y| off(x, *y)).sum::<f64>();
+        total(*a).total_cmp(&total(*b))
+    });
+    let spread = middle.map(|mid| taken.iter().map(|y| off(mid, *y)).fold(0.0, f64::max) * 2.0);
+    let mut out = json!({
+        "roses": roses,
+        "left_out": left_out,
+        "angle": middle.map(hundredth),
+        "spread": spread.map(hundredth),
+    });
+    if !apply {
+        return Ok(out);
+    }
+    let Some(angle) = middle else {
+        return Err(bad(
+            c,
+            "the drawing draws no compass rose that is read here: a letter N with the rose's lines round it. Type the angle              to true north instead (`location` with `angle`)",
+        ));
+    };
+    if spread.is_some_and(|sp| sp > ROSES_AGREE) {
+        let parts: Vec<String> = drawings.iter().flat_map(|u| &u.parts).map(|part| format!("`{}`", part.name)).collect();
+        return Err(bad(
+            c,
+            format!(
+                "the roses disagree by {:.1}° ({}): say which part's to take with `part`{}",
+                spread.unwrap_or_default(),
+                taken.iter().map(|a| format!("{a:.1}°")).collect::<Vec<_>>().join(", "),
+                if parts.is_empty() { String::new() } else { format!(", one of {}", parts.join(", ")) }
+            ),
+        ));
+    }
+    let active = s.model.coordinates.active.clone();
+    location(s, &json!({"name": active, "angle": hundredth(angle)}))?;
+    out["applied"] = json!(true);
+    Ok(out)
+}
 
 fn cad_ground(s: &mut Session, p: &Value) -> R {
     let c = "cad_ground";

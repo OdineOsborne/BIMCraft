@@ -48,3 +48,38 @@ fn the_sun_panel_casts_shadows_and_plays_the_day_then_sets_the_moment_it_reached
         assert!(!h.state().sun.open);
     }
 }
+
+/// A drawing with a compass rose turned 58.2° clockwise of the sheet's up, its letter turned with it: its path.
+fn drawing_with_a_rose() -> std::path::PathBuf {
+    let t = (90.0f64 - 58.2).to_radians();
+    let (d, side) = ((t.cos(), t.sin()), (-t.sin(), t.cos()));
+    let at = |along: f64, across: f64| (20_000.0 + d.0 * along + side.0 * across, 3000.0 + d.1 * along + side.1 * across);
+    let (tip, tail, left, right) = (at(1500.0, 0.0), at(-1500.0, 0.0), at(0.0, 600.0), at(0.0, -600.0));
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for (a, b) in [(tip, tail), (left, right), (tip, left), (tip, right)] {
+        text.push_str(&format!("0\nLINE\n8\nNORD\n10\n{}\n20\n{}\n11\n{}\n21\n{}\n", a.0, a.1, b.0, b.1));
+    }
+    // The letter's point is the left of its line: its middle stands 1900 mm out along the arrow.
+    let n = at(1650.0, 175.0);
+    text.push_str(&format!("0\nTEXT\n8\nNORD\n10\n{}\n20\n{}\n40\n500\n1\nN\n50\n{}\n", n.0, n.1, -58.2));
+    text.push_str("0\nENDSEC\n0\nEOF\n");
+    let dir = std::env::temp_dir().join(format!("bimcraft-sun-rose-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rosa.dxf");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn the_sun_panel_reads_true_north_off_the_drawings_compass_rose() {
+    let mut h = bimcraft(BOX);
+    let path = drawing_with_a_rose();
+    h.state_mut().run("underlay", serde_json::json!({"path": path.to_string_lossy()})).expect("it links");
+    shortcut(&mut h, "3D");
+    press(&mut h, "Sun and Shadows");
+    assert_eq!(bimcraft_core::sun::true_north(&h.state().session.model), 0.0);
+    press(&mut h, "Read from the drawing");
+    let north = bimcraft_core::sun::true_north(&h.state().session.model);
+    assert!((north - 58.2).abs() < 0.05, "{north}");
+    assert!(h.state().status.text.contains("58.2"), "{}", h.state().status.text);
+}

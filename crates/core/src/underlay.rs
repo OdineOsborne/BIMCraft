@@ -121,6 +121,91 @@ pub fn words(m: &Model, u: &Underlay) -> Vec<(String, Vec<P2>)> {
     out
 }
 
+/// A compass rose the drawing draws: where its letter stands in the project, and which way its north points there,
+/// degrees clockwise from the project's north (the sheet's up, once the drawing is placed), as a location's angle to
+/// true north is measured. `lettering` says the letter was written along the arrow, so the way is the letter's own
+/// turn; otherwise it is the way from the middle of the rose to the tip of it nearest the letter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rose {
+    pub at: P2,
+    pub north: f64,
+    pub lettering: bool,
+}
+
+/// How far round its letter a rose is looked for, in the letter's own heights: a rose is drawn a few times the size of
+/// the N it is marked with, so the same rule holds whatever size the drawing is drawn at.
+const ROSE_REACH: f64 = 8.0;
+
+/// How far the letter's turn and the drawn arrow may differ and still be the same way: past it, the letter was written
+/// level whatever way the rose was turned, and the arrow is what says north.
+const ROSE_AGREE: f64 = 20.0;
+
+/// Whether a word is the mark of north on a rose.
+fn says_north(text: &str) -> bool {
+    matches!(text.trim().to_uppercase().as_str(), "N" | "NORD" | "NORTH" | "NORTE" | "NORDEN")
+}
+
+/// The compass roses the drawing draws ([`Rose`]): each letter N (or NORD) with lines round it within
+/// [`ROSE_REACH`] of its height. Its lines are the ones on its own layer, or any where its layer draws none near it
+/// (a rose drawn as a block keeps its pieces' layers). A letter with nothing drawn round it is a word and no rose.
+pub fn roses(m: &Model, u: &Underlay) -> Vec<Rose> {
+    use crate::dxf::drawing::Shape;
+    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
+    let (sin, cos) = u.angle.to_radians().sin_cos();
+    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
+    let shown = |name: &str| name != UNPLOTTED && !u.hidden.iter().any(|h| h == name);
+    // Each layer's ends of lines, in the drawing's own units: what a rose is drawn with.
+    let ends: Vec<(&str, Vec<P2>)> = drawing
+        .layers
+        .iter()
+        .filter(|l| shown(&l.name))
+        .map(|l| {
+            let mut pts = Vec::new();
+            for shape in &l.shapes {
+                match shape {
+                    Shape::Line([a, b]) => pts.extend([*a, *b]),
+                    Shape::Path { points, .. } => pts.extend(points.iter().copied()),
+                    _ => {}
+                }
+            }
+            (l.name.as_str(), pts)
+        })
+        .collect();
+    // Clockwise from up, of a way given counter-clockwise from east.
+    let clockwise = |ccw_from_east: f64| (90.0 - ccw_from_east).rem_euclid(360.0);
+    let mut out = Vec::new();
+    for layer in drawing.layers.iter().filter(|l| shown(&l.name)) {
+        for shape in &layer.shapes {
+            let Shape::Words { at, text, height, angle } = shape else { continue };
+            if *height <= 0.0 || !says_north(text) {
+                continue;
+            }
+            // The middle of the letter: its point is the left of the line it stands on.
+            let (s, c) = angle.to_radians().sin_cos();
+            let wide = 0.35 * height * text.trim().chars().count() as f64;
+            let middle = P2(at.0 + wide * c - 0.5 * height * s, at.1 + wide * s + 0.5 * height * c);
+            let reach = ROSE_REACH * height;
+            let near = |pts: &[P2]| pts.iter().copied().filter(|p| p.dist(middle) <= reach).collect::<Vec<P2>>();
+            let own = ends.iter().find(|(n, _)| *n == layer.name).map(|(_, pts)| near(pts)).unwrap_or_default();
+            let pts = if own.len() >= 2 { own } else { ends.iter().flat_map(|(_, pts)| near(pts)).collect() };
+            if pts.len() < 2 {
+                continue;
+            }
+            let centre = P2(pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64, pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64);
+            let Some(tip) = pts.iter().copied().min_by(|a, b| a.dist(middle).total_cmp(&b.dist(middle))) else { continue };
+            if tip.dist(centre) < 1e-9 {
+                continue;
+            }
+            let drawn = clockwise((tip.1 - centre.1).atan2(tip.0 - centre.0).to_degrees() + u.angle);
+            let written = clockwise(angle + 90.0 + u.angle);
+            let apart = (drawn - written + 180.0).rem_euclid(360.0) - 180.0;
+            let lettering = apart.abs() <= ROSE_AGREE;
+            out.push(Rose { at: place(middle), north: if lettering { written } else { drawn }, lettering });
+        }
+    }
+    out
+}
+
 /// The points a survey measured, each with the layer it is drawn on and where it stands in the project: a plan draws
 /// a small cross at each of them. What height each stands at is not in the point; the drawing writes it beside it,
 /// which is what [`survey`] reads.
