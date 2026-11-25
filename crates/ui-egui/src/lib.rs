@@ -87,6 +87,7 @@ mod standards;
 mod start;
 mod structure;
 mod style;
+mod sun;
 mod templates;
 #[cfg(test)]
 mod tests;
@@ -903,6 +904,8 @@ pub struct BimApp {
     phasing_dialog: Option<phasing::PhasingDialog>,
     /// Graphic Display Options (GD), while open.
     display_dialog: Option<display::DisplayDialog>,
+    /// The Sun panel over the 3D view, and the moment it shows before it sets it.
+    pub(crate) sun: sun::SunPanel,
     project_info_dialog: Option<projectinfo::ProjectInfoDialog>,
     /// Structure > Reinforce, while open, and what was typed in it for each kind of host.
     reinforce_dialog: Option<reinforce::ReinforceDialog>,
@@ -1678,6 +1681,7 @@ impl BimApp {
             templates_dialog: None,
             phasing_dialog: None,
             display_dialog: None,
+            sun: Default::default(),
             project_info_dialog: None,
             reinforce_dialog: None,
             reinforce_kept: BTreeMap::new(),
@@ -6446,6 +6450,7 @@ impl BimApp {
         self.templates_window(ctx);
         self.phasing_window(ctx);
         self.display_window(ctx);
+        self.sun_window(ctx);
         self.project_info_window(ctx);
         self.reinforce_window(ctx);
         self.line_weights_window(ctx);

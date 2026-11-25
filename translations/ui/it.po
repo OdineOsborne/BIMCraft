@@ -933,6 +933,10 @@ msgstr ""
 msgid "Alternate Units Suffix"
 msgstr ""
 
+#: crates/ui-egui/src/sun.rs:146
+msgid "Altitude"
+msgstr "Altezza"
+
 #: crates/ui-egui/src/adaptive_editor.rs:269
 #: crates/ui-egui/src/cowork/chat.rs:55
 msgid "Always"
@@ -1384,7 +1388,11 @@ msgstr "Linea d'asse: la linea attorno a cui ruota il profilo, disegnata con due
 msgid "Axonometric"
 msgstr "Assonometria"
 
-#: crates/ui-egui/src/properties.rs:292
+#: crates/ui-egui/src/sun.rs:146
+msgid "Azimuth"
+msgstr "Azimut"
+
+#: crates/ui-egui/src/properties.rs:302
 msgid "Azimuth (°)"
 msgstr "Azimut (°)"
 
@@ -2000,6 +2008,11 @@ msgstr "Finestra a battente"
 #: crates/ui-egui/src/editor.rs:937
 msgid "Casework"
 msgstr "Arredo fisso"
+
+#: crates/ui-egui/src/display.rs:73
+#: crates/ui-egui/src/sun.rs:106
+msgid "Cast Shadows"
+msgstr "Proietta ombre"
 
 #: crates/ui-egui/src/graphics.rs:467
 #: crates/ui-egui/src/parameters.rs:673
@@ -3869,10 +3882,18 @@ msgstr "Presa dati (DT): un punto dati, dove clicchi sul muro; Spazio lo ruota"
 msgid "Data Outlets"
 msgstr "Prese dati"
 
+#: crates/ui-egui/src/sun.rs:131
+msgid "Date"
+msgstr "Data"
+
 #: crates/ui-egui/src/editor/document.rs:473
 #: crates/ui-egui/src/lib.rs:4587
 msgid "Datum"
 msgstr "Riferimenti"
+
+#: crates/ui-egui/src/sun.rs:134
+msgid "Day"
+msgstr "Giorno"
 
 #: crates/ui-egui/src/dimtypes.rs:183
 #: crates/ui-egui/src/spots.rs:350
@@ -5199,6 +5220,14 @@ msgstr "Esporta capitolato…"
 msgid "Export cancelled: {} written to {} before it stopped."
 msgstr ""
 
+#: crates/core/src/commands.rs:3030
+msgid "Export to Google Earth"
+msgstr "Esporta per Google Earth"
+
+#: crates/ui-egui/src/sun.rs:115
+msgid "Export to Google Earth..."
+msgstr "Esporta per Google Earth..."
+
 #: crates/ui-egui/src/fillpatterns.rs:625
 #: crates/ui-egui/src/parameters.rs:772
 #: crates/ui-egui/src/parameters.rs:1219
@@ -6018,6 +6047,10 @@ msgstr ""
 msgid "Give the Walls This Height"
 msgstr "Dai questa altezza ai muri"
 
+#: crates/ui-egui/src/sun.rs:126
+msgid "Give the place's latitude and longitude for the sun"
+msgstr "Indica latitudine e longitudine del luogo per il sole"
+
 #: crates/ui-egui/src/trace.rs:792
 msgid "Giving these heights needs the storey's floor said, since a sill and a wall both stand so far above it."
 msgstr "Per dare queste quote serve la quota del pavimento del piano, perché sia il davanzale sia il muro si misurano da lì."
@@ -6356,6 +6389,10 @@ msgstr ""
 #: crates/ui-egui/src/cowork.rs:643
 msgid "Host this project"
 msgstr "Ospita questo progetto"
+
+#: crates/ui-egui/src/sun.rs:121
+msgid "Hours from UTC"
+msgstr "Ore da UTC"
 
 #: crates/ui-egui/src/phasing.rs:603
 msgid "How it shows what is, in the view's phase:"
@@ -6786,6 +6823,10 @@ msgstr "È allineata alla pianta. Fai clic per scegliere di nuovo i suoi due ang
 #: crates/ui-egui/src/trace.rs:826
 msgid "It would span {}, out to the faces of the walls that bear it."
 msgstr "Coprirebbe {}, fino alle facce dei muri che lo portano."
+
+#: crates/ui-egui/src/sun.rs:119
+msgid "Italian time (CET/CEST)"
+msgstr "Ora italiana (CET/CEST)"
 
 #: crates/ui-egui/src/dimtypes.rs:162
 #: crates/ui-egui/src/notes.rs:540
@@ -7421,6 +7462,11 @@ msgstr "Ascolta su:"
 #: crates/ui-egui/src/settings.rs:791
 msgid "Listening on 127.0.0.1, port {}: agents connect with bimcraft-cli mcp --connect {}"
 msgstr ""
+
+#: crates/ui-egui/src/display.rs:74
+#: crates/ui-egui/src/sun.rs:106
+msgid "Lit by the sun, each surface casting its shadow"
+msgstr "Illuminato dal sole, ogni superficie proietta la sua ombra"
 
 #: crates/core/src/fixtures.rs:289
 #: crates/ui-egui/src/properties.rs:2533
@@ -9151,7 +9197,11 @@ msgstr "Apri un abaco"
 msgid "Open a view of the kind ({}) to make a template from it."
 msgstr ""
 
-#: crates/ui-egui/src/lib.rs:4905
+#: crates/ui-egui/src/sun.rs:114
+msgid "Open in Google Maps"
+msgstr "Apri in Google Maps"
+
+#: crates/ui-egui/src/lib.rs:4913
 msgid "Open publishing sets and export their print sets"
 msgstr ""
 
@@ -9506,6 +9556,10 @@ msgstr ""
 #: crates/ui-egui/src/editor/document.rs:625
 msgid "Paste"
 msgstr ""
+
+#: crates/ui-egui/src/sun.rs:111
+msgid "Paste what Google Maps copies on a right click, or degrees, minutes and seconds"
+msgstr "Incolla ciò che Google Maps copia col tasto destro, oppure gradi, primi e secondi"
 
 #: crates/core/src/fixtures.rs:489
 msgid "Patch Panel"
@@ -10019,6 +10073,10 @@ msgstr "Punto di rotazione: clicca il punto attorno a cui ruota (dove si incroci
 msgid "Place"
 msgstr ""
 
+#: crates/ui-egui/src/sun.rs:108
+msgid "Place (latitude, longitude)"
+msgstr "Luogo (latitudine, longitudine)"
+
 #: crates/ui-egui/src/mep.rs:93
 msgid "Place Air Terminal"
 msgstr "Inserisci bocchetta aria"
@@ -10231,7 +10289,15 @@ msgstr "Inserisci cavo"
 msgid "Place by latitude and longitude"
 msgstr ""
 
-#: crates/ui-egui/src/lib.rs:5766
+#: crates/core/src/commands.rs:3042
+msgid "Place from Google Earth"
+msgstr "Posiziona da Google Earth"
+
+#: crates/ui-egui/src/sun.rs:116
+msgid "Place from Google Earth..."
+msgstr "Posiziona da Google Earth..."
+
+#: crates/ui-egui/src/lib.rs:5774
 msgid "Place on Face"
 msgstr "Posiziona su faccia"
 
@@ -10300,7 +10366,11 @@ msgstr ""
 msgid "Plaster"
 msgstr "Intonaco"
 
-#: crates/ui-egui/src/lib.rs:4975
+#: crates/ui-egui/src/sun.rs:143
+msgid "Play"
+msgstr "Riproduci"
+
+#: crates/ui-egui/src/lib.rs:4983
 #: crates/ui-egui/src/plugins.rs:148
 #: crates/ui-egui/src/plugins.rs:288
 msgid "Plugins"
@@ -11664,6 +11734,10 @@ msgstr ""
 #: crates/ui-egui/src/plugins.rs:160
 msgid "Runs the plugin's command"
 msgstr ""
+
+#: crates/ui-egui/src/sun.rs:144
+msgid "Runs the time through the day"
+msgstr "Fa scorrere l'ora lungo la giornata"
 
 #: crates/core/src/sheet.rs:505
 msgid "SCALE"
@@ -13035,7 +13109,20 @@ msgstr "Suffisso:"
 msgid "Suggested Units:"
 msgstr "Unità consigliate:"
 
-#: crates/ui-egui/src/properties.rs:2434
+#: crates/core/src/commands.rs:3053
+msgid "Sun Settings"
+msgstr "Impostazioni sole"
+
+#: crates/ui-egui/src/footer.rs:398
+#: crates/ui-egui/src/sun.rs:99
+msgid "Sun and Shadows"
+msgstr "Ombre e luci"
+
+#: crates/ui-egui/src/footer.rs:397
+msgid "Sun and Shadows: the sun's place, date and time, and the shadows it casts in the 3D view"
+msgstr "Ombre e luci: luogo, data e ora del sole, e le ombre che proietta nella vista 3D"
+
+#: crates/ui-egui/src/properties.rs:2444
 msgid "Supplies"
 msgstr ""
 
@@ -14204,6 +14291,10 @@ msgstr "Larghezza piastrella"
 #: crates/core/src/family.rs:3202
 msgid "Timber"
 msgstr "Legno"
+
+#: crates/ui-egui/src/sun.rs:138
+msgid "Time"
+msgstr "Ora"
 
 #: crates/ui-egui/src/prices.rs:317
 msgid "Times:"
@@ -15503,6 +15594,10 @@ msgstr ""
 #: crates/ui-egui/src/script.rs:29
 msgid "Would make {}, change {} and remove {} elements."
 msgstr ""
+
+#: crates/ui-egui/src/sun.rs:176
+msgid "Written {}"
+msgstr "Scritto {}"
 
 #: crates/ui-egui/src/editor/nested.rs:294
 #: crates/ui-egui/src/editor/options.rs:100

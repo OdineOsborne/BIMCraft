@@ -1074,6 +1074,9 @@ pub struct Look {
     section: Option<([f64; 3], [f64; 3])>,
     /// A 3D view's Graphic Display Options: its edges, silhouettes and ambient shadows.
     display: crate::view3d::DisplayOptions,
+    /// Where its Graphic Display Options cast the sun's shadows: the way toward the sun at the project's Sun Settings' moment
+    /// (unit, model axes), or a moment being looked at before a command sets it ([`Look::with_sun`]).
+    sun: Option<crate::view3d::P3>,
     /// How it looks at a family's forms and at what detail, which their Visibility Settings read (F8).
     forms: crate::family::visibility::FormView,
     /// Where the phase it shows stands in the project's order, and how its phase filter shows each status: an element
@@ -1118,7 +1121,20 @@ impl Look {
             _ => Seen::ThreeD,
         };
         let forms = crate::family::visibility::FormView { seen, ..look.forms };
-        Look { section: m.section_box(view), display, forms, ..look }
+        let sun = if display.sun_shadows { crate::sun::toward_now(m) } else { None };
+        Look { section: m.section_box(view), display, forms, sun, ..look }
+    }
+
+    /// The way toward the sun, where the view casts its shadows and the project has a place for it.
+    pub fn sun(&self) -> Option<crate::view3d::P3> {
+        self.sun
+    }
+
+    /// This look under the sun `toward` instead (a moment being looked at, as the Sun Settings panel plays a day), where it
+    /// casts the sun's shadows at all.
+    pub fn with_sun(self, toward: Option<crate::view3d::P3>) -> Look {
+        let sun = if self.display.sun_shadows { toward } else { None };
+        Look { sun, ..self }
     }
 
     /// How it looks at a family's forms, and at what detail (F8).

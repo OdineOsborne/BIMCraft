@@ -302,6 +302,24 @@ pub(crate) struct Shown<'a> {
     pub(crate) dragged: Option<(P3, P3)>,
     pub(crate) cut: Option<(P3, P3)>,
     pub(crate) caps: Option<Arc<Caps>>,
+    /// The moment the Sun panel is looking at before it sets it ([`crate::sun`]): none, the project's own.
+    pub(crate) sun: Option<bimcraft_core::sun::Moment>,
+}
+
+/// The way toward the sun model `m`'s 3D view is lit by, where it casts the sun's shadows: at moment `at`, or at its Sun
+/// Settings' own.
+pub(crate) fn sun_of(m: &Model, at: Option<bimcraft_core::sun::Moment>) -> Option<P3> {
+    let display = match m.default_3d().and_then(|v| m.elements.get(v)) {
+        Some(bimcraft_core::model::Element::View3D(v)) => v.display,
+        _ => return None,
+    };
+    if !display.sun_shadows {
+        return None;
+    }
+    match at {
+        Some(at) => bimcraft_core::sun::toward_at(m, at),
+        None => bimcraft_core::sun::toward_now(m),
+    }
 }
 
 /// The card's failure to draw the 3D view, as the status bar says it.
@@ -323,6 +341,11 @@ pub struct Orbit {
     /// What picks in the picture on screen, and what the picture is of.
     picker: Option<Picker>,
     shown: Option<Shot>,
+    /// The way toward the sun the picture shown was lit by.
+    shown_sun: Option<P3>,
+    /// The sun's depth map the card shadows by, and what it was made of: the model, the scene, the sun and the box.
+    #[allow(clippy::type_complexity)]
+    sun_map: Option<((usize, usize, Option<[u64; 3]>, Option<(P3, P3)>), Option<Arc<bimcraft_core::view3d::SunMap>>)>,
     /// The processor's picture as it is shown before the work plane is laid over it, and the marks the picture on screen has:
     /// a change of marks alone lays them again, without drawing the picture anew.
     unmarked: Option<Vec<u8>>,
@@ -423,6 +446,8 @@ impl Default for Orbit {
             last: None,
             picker: None,
             shown: None,
+            shown_sun: None,
+            sun_map: None,
             unmarked: None,
             marked: None,
             texture: None,
@@ -1210,7 +1235,9 @@ impl Orbit {
         mesh: Option<&Arc<Mesh>>,
         shot: Shown<'_>,
     ) -> Option<Status> {
-        let Shown { model, scene, cam, tints, marks: plane_marks, dragged: reboxed, cut: boxed, caps } = shot;
+        let Shown { model, scene, cam, tints, marks: plane_marks, dragged: reboxed, cut: boxed, caps, sun } = shot;
+        // The sun the view is lit by, where it casts the sun's shadows.
+        let sun = sun_of(model, sun);
         let mut failed = None;
         // The ground, which a canvas colour of the user's changes without making the drawing dark or light.
         let dark = color(render::PAPER);
@@ -1220,7 +1247,9 @@ impl Orbit {
             _ => false,
         };
         if !matches!(&self.shown, Some((m, c, t, k, g, b, h)) if Arc::ptr_eq(m, model) && *c == cam && t.as_slice() == tints && *k == dark && *g == mesh.is_some() && *b == reboxed && same_caps(h))
+            || self.shown_sun != sun
         {
+            self.shown_sun = sun;
             // The card's picture, if it makes one; the processor's if not, and if the card fails it for good.
             let (mut drawn, mut exact) = (false, true);
             if let (Some(mesh), Some(gpu)) = (mesh, card.gpu.as_mut()) {
@@ -1228,6 +1257,13 @@ impl Orbit {
                 plane_marks.clone_into(&mut gpu.marks);
                 // The model's box, whichever the mesh was made under.
                 let cut = reboxed.or(boxed);
+                // The sun's depth map, made again only when the sun, the scene or the box moves.
+                let key = (Arc::as_ptr(model) as usize, scene as *const Scene as usize, sun.map(|t| t.map(f64::to_bits)), cut);
+                if self.sun_map.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let map = sun.and_then(|t| scene.sun_map(&Look::of_3d(model).with_section_box(cut), t)).map(Arc::new);
+                    self.sun_map = Some((key, map));
+                }
+                gpu.set_sun(sun, self.sun_map.as_ref().and_then(|(_, m)| m.clone()));
                 match gpu.draw_capped(mesh, &cam, tints, rgb(color(render::PAPER)), cut, caps.as_ref()) {
                     Ok(whole) => {
                         self.picker = Some(Picker::Mesh(Arc::clone(mesh), tints.to_vec(), cut));
@@ -1245,6 +1281,7 @@ impl Orbit {
                 // As the default 3D view says: what it hides, and the colours it draws in.
                 let look = Look::of_3d(model);
                 let look = if reboxed.is_some() { look.with_section_box(reboxed) } else { look };
+                let look = look.with_sun(sun);
                 let mut image = scene.render_in(&cam, tints, &look);
                 if let Some(caps) = &caps {
                     image.capped(&cam, caps, tints, &look);
@@ -1808,7 +1845,17 @@ impl BimApp {
         let caps = cut_now.and_then(|cut| o.caps_for(ui.ctx(), &model, cut));
         // The picture, on the card or the processor, and what picks in it.
         let p = ui.painter_at(rect);
-        let shot = Shown { model: &model, scene, cam, tints: &tints, marks: &plane_marks, dragged: reboxed, cut: boxed, caps };
+        let shot = Shown {
+            model: &model,
+            scene,
+            cam,
+            tints: &tints,
+            marks: &plane_marks,
+            dragged: reboxed,
+            cut: boxed,
+            caps,
+            sun: self.sun.preview,
+        };
         if let Some(status) = o.paint(ui.ctx(), &p, &mut self.card, mesh.as_ref(), shot) {
             self.status = status;
         }

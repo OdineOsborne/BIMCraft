@@ -511,9 +511,43 @@ holds such a pair is drawn in the edge's colour, so a straight outline is exactl
 no pass is added: `the_card_draws_edges_silhouettes_and_ambient_shadows_as_the_processor_does` compares them. The card draws a
 scan's points in the same pass as the surfaces, so a pixel a point covers is asked of no neighbour for a silhouette and counts as
 nothing for ambient shadows, as the processor, which finds both before its points are drawn, has it: the two can differ only under
-a point. Hidden Line on the card draws its edges whatever `edges` says, as the processor's does. Cast shadows
-from a sun are not drawn yet. The desktop's dialog (`display.rs`) opens by GD and from the view control bar's Visual Style
+a point. Hidden Line on the card draws its edges whatever `edges` says, as the processor's does. Cast shadows from the
+sun are `sun_shadows` (below). The desktop's dialog (`display.rs`) opens by GD and from the view control bar's Visual Style
 menu, alike in both looks of the window, and runs the command on the 3D view on screen.
+
+### Sun and shadows
+
+The project's place under the sun and its **Sun Settings** are `Model::sun` (`sun.rs`): `latitude` and `longitude` (degrees,
+north and east positive) and `utc_offset` (hours its clock is ahead of UTC, summer time included where it is kept: there is no
+calendar of time zones), apart from the shared coordinates, as Revit's Location dialog has a city apart from its sites; without
+them the sun stands where the site's map system puts the origin (`sun::place`), and without that nowhere. True north is the
+active site's angle (`sun::true_north`, the georeference's rotation, Revit's Angle to True North), so a project turned 45° casts
+its noon shadow 45° round. The study is Revit's: `still` (a `date` at a `time`), `single_day` (`from` to `to` every `interval`
+minutes) or `multi_day` (each `days` days from `date` to `end_date`), its frames `Sun::frames` (at most `sun::MAX_FRAMES`).
+Revit keeps sun settings per view with presets in the project; BIMCraft keeps the project's one (Revit's In-Session) for every
+view. The command is `sun_settings`; its reply says where the sun stands (altitude, azimuth from true north, `toward` in the
+project's axes) at the still moment and each frame. The position is NOAA's Solar Calculator's (Meeus's chapters 25 and 28, NOAA's
+refraction), tested against Meeus's examples 25.a and 28.b and NREL's SPA report's worked example (within 0.03°).
+
+A 3D view casts the sun's shadows where its Graphic Display Options' `sun_shadows` (Revit's Cast Shadows; `graphic_display_options`
+or `sun_settings {shadows}`) is on: `Look::sun` is then the way toward the sun. Faces are lit by it (`view3d::sun_light`:
+`SUN_AMBIENT`, 55%, and `SUN_DIRECT`, 45%, by how square they turn to it; 55% everywhere while it is down) in place of the light
+over the viewer's shoulder, and a point it doesn't reach is lit as a face turned away. What it reaches is a shadow map
+(`Scene::sun_map`, a `SunMap`): the scene's opaque surfaces as the view shows them, inside its section box, rasterized parallel
+looking down the way from the sun into `SUN_MAP` (2048) texels square fitted to them, each pixel's point projected into it and
+compared with a bias of 2.5 texels plus 2 mm. The card draws the same: the desktop makes the map once for each sun, scene and box
+(`orbit.rs`), `Gpu::set_sun` sends it as a storage buffer (`sun_map`, binding 6) with its camera in the globals, and `fs_scene`'s
+`shaded` asks `sun_reaches` as the processor's `SunMap::lit` does; a texel's worth of difference at a shadow's edge is the most
+they differ by. Hidden line, wireframe and sections cast none. The ground has no plane of its own yet (Revit's Ground Plane at a
+level): a shadow falls on what the model has, a floor, a toposurface (`ground`), a roof.
+
+The desktop's **Sun and Shadows** panel (`ui-egui/src/sun.rs`, the view control bar's sun button in the 3D view, like Edificius's
+Ombre e Luci) has Cast Shadows, the place, the date and the time each on a slider, and Play, which runs the time through the
+study's hours (6 to 20 for a still) at two hours a second; dragging or playing only looks (`Shown::sun`, the picture lit at that
+moment, `Look::with_sun`), and letting go or Pause sets it with `sun_settings`, one undo step. `export` with `sun_study` writes a
+3D view's picture at each frame of the study (its shadows on whatever the view says) into `folder`, each named by `name` and its
+number from 001. Tests: `sun.rs` (the numbers), `sun_tests.rs` (a box's shadow west in the morning and east in the afternoon, and
+turned with true north; the study's files).
 
 The 3D scene can be exported as glTF 2.0 binary, for Blender and other viewers (`gltf.rs`: `save` to a `.glb`, which the CLI's `--save` and
 `convert` and the MCP server reach too, and File > Export > 3D Scene as glTF in both profiles). It writes the triangles of `Scene::facets`,

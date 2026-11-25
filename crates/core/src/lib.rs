@@ -134,6 +134,7 @@ mod ifc_member_tests;
 pub mod import;
 pub mod inquiry;
 pub mod insert;
+pub mod kml;
 pub mod language;
 pub mod lenient;
 pub mod library;
@@ -155,8 +156,6 @@ mod opening_subcategory_tests;
 mod openings_past_top_tests;
 #[cfg(test)]
 mod oracle_tests;
-#[cfg(test)]
-mod splay_tests;
 pub mod paint;
 pub mod panel_schedule;
 #[cfg(test)]
@@ -228,6 +227,8 @@ pub mod skeleton;
 pub mod sketch;
 pub mod snap;
 #[cfg(test)]
+mod splay_tests;
+#[cfg(test)]
 mod spot_coordinate_tests;
 pub mod spots;
 pub mod stairs;
@@ -235,6 +236,9 @@ pub mod standards;
 pub mod step;
 pub mod storm;
 pub mod styles;
+pub mod sun;
+#[cfg(test)]
+mod sun_tests;
 pub mod symbol_set;
 pub mod text;
 pub mod texture;

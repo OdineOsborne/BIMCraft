@@ -117,6 +117,7 @@ icon_names! {
     Ai,
     Floor,
     WorkPlane,
+    Sun,
     RefPlane,
     Ceiling,
     Shaft,
@@ -1042,6 +1043,15 @@ pub fn outlines(icon: Icon, compact: bool) -> Vec<Outline> {
             g.line(&[(12.0, 10.0), (9.0, 16.0)]);
             g.line(&[(12.0, 13.0), (12.0, 3.0)]);
             g.line(&[(9.5, 5.5), (12.0, 3.0), (14.5, 5.5)]);
+        }
+        Icon::Sun => {
+            // The sun: a disc and eight rays round it.
+            g.circle((12.0, 12.0), 4.5);
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let (c, s) = (a.cos(), a.sin());
+                g.line(&[(12.0 + 7.0 * c, 12.0 + 7.0 * s), (12.0 + 10.0 * c, 12.0 + 10.0 * s)]);
+            }
         }
         Icon::RefPlane => {
             // A reference plane seen edge on, as a plan draws it: a dashed line, and a grip at its end.

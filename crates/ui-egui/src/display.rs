@@ -1,7 +1,7 @@
 //! Graphic Display Options (GD), as Revit's for a 3D view: whether it shows its edges, a silhouette round what stands in front
-//! of what is behind and how wide, and ambient shadows where faces meet. GD opens it, and so does the view control bar's Visual
-//! Style menu, in both looks of the window; OK and Apply run `graphic_display_options` on the view the 3D tab shows, which both
-//! painters (the processor's and the card's) draw as it says.
+//! of what is behind and how wide, ambient shadows where faces meet, and the sun's cast shadows. GD opens it, and so does the
+//! view control bar's Visual Style menu, in both looks of the window; OK and Apply run `graphic_display_options` on the view
+//! the 3D tab shows, which both painters (the processor's and the card's) draw as it says.
 
 use bimcraft_core::graphics::VisualStyle;
 use bimcraft_core::model::Element;
@@ -70,6 +70,8 @@ impl BimApp {
                 ui.label(RichText::new(t("Shadows")).strong());
                 ui.checkbox(&mut d.options.ambient_shadows, t("Show Ambient Shadows"))
                     .on_hover_text(t("Soft shadows where faces meet inside a corner"));
+                ui.checkbox(&mut d.options.sun_shadows, t("Cast Shadows"))
+                    .on_hover_text(t("Lit by the sun, each surface casting its shadow"));
                 if let Some(e) = &d.error {
                     ui.add_space(6.0);
                     ui.label(RichText::new(e).color(pal().error));
@@ -100,7 +102,8 @@ impl BimApp {
             return true;
         }
         let view = self.active_3d().map_or_else(|| json!("{3D}"), |id| json!(id));
-        let p = json!({"view": view, "edges": o.edges, "silhouette": o.silhouette, "ambient_shadows": o.ambient_shadows});
+        let p = json!({"view": view, "edges": o.edges, "silhouette": o.silhouette, "ambient_shadows": o.ambient_shadows,
+            "sun_shadows": o.sun_shadows});
         if self.run("graphic_display_options", p).is_some() {
             return true;
         }

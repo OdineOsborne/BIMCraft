@@ -682,7 +682,7 @@ other_files(
         "export",
         "Export",
         "{format, view?, views?, print_set?, path?, folder?, name?, folders?: flat|by_format, combine?, overwrite?: false, page?, quality?, \
-         ifc_origin?, selected?, pdf?} \
+         ifc_origin?, selected?, pdf?, sun_study?} \
          writes views, sheets, schedules or the project out as `format` (an id or an extension from `export_formats`: pdf, svg, \
          png, ifc4, glb, csv, xlsx…). `view` (or a list, `views`) is an element's id or GUID, a view's name or a sheet's number; \
          none or `project` is the whole project (model formats only); `print_set` names a set's views and sheets (`print_set`). `path` writes one file there (several views to a PDF go \
@@ -696,7 +696,9 @@ other_files(
          isn't written), version?: \"1.4\" to \"2.0\" (1.7), raster? (each page a picture at `page.dpi`), cut_marks? (the pages \
          of a tiled drawing get hairlines in the margin where they meet), title?, author?, subject?, keywords?: [..]}. \
          `ifc_origin` is IFC's, as `save` takes it; `selected` (ids or GUIDs) the elements a BCF topic is about. Returns `written` ({path, format, of}) and `failed` ({of, format, \
-         error})",
+         error}). `sun_study`: a 3D view's picture (png, jpg…) at each frame of the project's sun study (`sun_settings`), its \
+         shadows cast, into `folder`, each named by `name` (`{ViewName}`) and its frame's number from 001; and `frames`, the \
+         date and time of each",
         export,
         Files::Write,
     ),
@@ -2985,12 +2987,56 @@ other_files(
         "Graphic Display Options",
         &["GD"],
         "{view?: a 3D view's name or id ({3D} unless given), edges?: true | false, silhouette?: px, ambient_shadows?: true | \
-         false} how a 3D view draws its edges and shadows, as Revit's Graphic Display Options: `edges`, the lines where its \
-         surfaces meet in Shaded (on unless turned off; Hidden Line always draws them); `silhouette`, an outline that many \
-         pixels wide (a whole number, 0 to 10; 0, the default, for none) round what stands in front of what is further off \
-         or of nothing; `ambient_shadows`, soft shadows where faces meet inside a corner (off unless turned on). What is left \
-         out stays as it was; with none of them it only says what the view has",
+         false, sun_shadows?: true | false} how a 3D view draws its edges and shadows, as Revit's Graphic Display Options: \
+         `edges`, the lines where its surfaces meet in Shaded (on unless turned off; Hidden Line always draws them); \
+         `silhouette`, an outline that many pixels wide (a whole number, 0 to 10; 0, the default, for none) round what stands \
+         in front of what is further off or of nothing; `ambient_shadows`, soft shadows where faces meet inside a corner (off \
+         unless turned on); `sun_shadows`, Lighting > Cast Shadows: lit by the project's sun at its Sun Settings' moment \
+         (`sun_settings`), each surface casting its shadow (off unless turned on; nothing changes without a place for the sun). \
+         What is left out stays as it was; with none of them it only says what the view has",
         graphic_display_options,
+    ),
+    other_files(
+        "kml_export",
+        ui_msg!("Export to Google Earth"),
+        "{path, level?, latitude?, longitude?} the ground floor's plan (or `level`'s) for Google Earth, to place the building \
+         on the map by hand where its drawing has no north: a .kmz (the KML and the plan's picture in one) or a .kml with the \
+         picture beside it (`<name>.png`), the plan as a ground overlay (its LatLonBox turned by the angle to true north) and \
+         the footprint as a polygon, where the project's place is (`sun_settings`), or `latitude` and `longitude` for the \
+         project's origin where it has none. In Google Earth Pro move and turn the overlay onto the house (never scale it), \
+         save it as KML or KMZ, and read it back with `kml_import`",
+        kml_export,
+        Files::Write,
+    ),
+    edit_files(
+        "kml_import",
+        ui_msg!("Place from Google Earth"),
+        &[],
+        "{path, level?} reads back what `kml_export` wrote, once its overlay was moved and turned onto the building in Google \
+         Earth and saved (KML or KMZ): the project's place (`sun_settings`' latitude and longitude, of its origin) from the \
+         overlay's middle, and the active site's angle to true north from its turn. Refused where the overlay's size is no \
+         longer the plan's within 3% (it was scaled, or the plan changed since)",
+        kml_import,
+        Files::Read,
+    ),
+    edit(
+        "sun_settings",
+        ui_msg!("Sun Settings"),
+        &[],
+        "{latitude?, longitude?, place?, utc_offset?, time_zone?, study?: still | single_day | multi_day, date?, time?, from?, \
+         to?, interval?, end_date?, days?, shadows?: true | false, view?} the project's place under the sun and its Sun \
+         Settings, as Revit's Location dialog and Sun Settings have them: `latitude` and `longitude` (degrees, north and east \
+         positive; apart from the shared coordinates: without them, where the site's map system puts the origin), or `place` as \
+         Google Maps copies it (\"44.40651, 8.93386\") or in degrees, minutes and seconds (44°24'23.4\"N 8°56'01.9\"E); its \
+         clock: `utc_offset`, hours ahead of UTC all year, or `time_zone` (Europe/Rome: CET and CEST by the EU's dates), or \
+         neither (null clears them): Europe/Rome in Italy, else UTC; a `still` moment, `date` (YYYY-MM-DD) \
+         at `time` (HH:MM, the place's clock); a `single_day` study, `date` from `from` to `to` every `interval` minutes (1 to \
+         720); a `multi_day` one, every `days` days (1 to 366) from `date` to `end_date`, each from `from` to `to`. True north \
+         is the active site's angle (`location`). `shadows` turns the 3D view `view`'s Cast Shadows on or off (as \
+         `graphic_display_options` `sun_shadows`). What is left out stays as it was; the reply says where the sun stands at the \
+         still moment (altitude above the horizon, azimuth from true north clockwise, and `toward`, the way to it in the \
+         project's axes) and at each of the study's `frames`. `export` writes a study's frames with `sun_study`",
+        sun_settings,
     ),
     edit(
         "camera",
@@ -3723,6 +3769,11 @@ fn area(rings: &[Vec<P2>]) -> f64 {
 
 fn hundredth(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
+}
+
+/// A level's name, for a file's words.
+pub(crate) fn level_title(m: &Model, id: impl Key) -> String {
+    level_name(m, id)
 }
 
 fn level_name(m: &Model, id: impl Key) -> String {
@@ -8139,12 +8190,53 @@ fn export(s: &mut Session, p: &Value) -> R {
         },
         (None, None) => return Err(bad(c, "`path` (one file) or `folder` (a file each) is required")),
     };
+    if flag(c, p, "sun_study")? {
+        return sun_study(s, c, &sources, job);
+    }
     let report = crate::export::run(&s.model, &s.exports, &job, &crate::export::Ctx::quiet()).map_err(|e| bad(c, e))?;
     if report.written.is_empty() {
         let why: Vec<String> = report.failed.iter().map(|f| format!("{}: {}", f.of, f.error)).collect();
         return Err(bad(c, format!("nothing was written; {}", why.join("; "))));
     }
     Ok(json!(report))
+}
+
+/// `export`'s `sun_study`: one 3D view's picture at each frame of the project's sun study (`sun_settings`), its shadows cast,
+/// into `folder` as files named by `name` (`{ViewName}` by default) and the frame's number from 001.
+fn sun_study(s: &mut Session, c: &str, sources: &[Option<Id>], job: crate::export::Job) -> R {
+    let m = &s.model;
+    let &[Some(view)] = sources else { return Err(bad(c, "a sun study is of one 3D view: give `view`")) };
+    if !matches!(m.elements.get(view), Some(Element::View3D(_))) {
+        return Err(bad(c, format!("{} isn't a 3D view; a sun study is a 3D view's pictures", view_title(m, view))));
+    }
+    if crate::sun::place(m).is_none() {
+        return Err(bad(c, "the sun has no place: give `sun_settings` a `latitude` and a `longitude`"));
+    }
+    if job.combine.is_some() || job.folder.as_os_str().is_empty() {
+        return Err(bad(c, "a sun study writes a file each frame: give `folder`, not `path`"));
+    }
+    let frames = m.sun.frames();
+    let base = job.name.clone().unwrap_or_else(|| crate::export::default_name(crate::export::Kind::View3D).to_string());
+    let (mut written, mut failed, mut shown) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, f) in frames.iter().enumerate() {
+        // The project as it would be at this frame, its view casting the sun's shadows.
+        let mut at = (**m).clone();
+        at.sun =
+            crate::sun::Sun { study: crate::sun::Study::Still, date: f.day.text(), time: crate::sun::clock(f.minutes), ..at.sun.clone() };
+        if let Some(Element::View3D(v)) = at.elements.get_mut(view) {
+            v.display.sun_shadows = true;
+        }
+        let frame = crate::export::Job { name: Some(format!("{base} {:03}", i + 1)), ..job.clone() };
+        let report = crate::export::run(&Arc::new(at), &s.exports, &frame, &crate::export::Ctx::quiet()).map_err(|e| bad(c, e))?;
+        written.extend(report.written);
+        failed.extend(report.failed);
+        shown.push(json!({"frame": i + 1, "date": f.day.text(), "time": crate::sun::clock(f.minutes)}));
+    }
+    if written.is_empty() {
+        let why: Vec<String> = failed.iter().map(|f| format!("{}: {}", f.of, f.error)).collect();
+        return Err(bad(c, format!("nothing was written; {}", why.join("; "))));
+    }
+    Ok(json!({"written": written, "failed": failed, "cancelled": false, "frames": shown}))
 }
 
 fn export_formats(s: &mut Session, _: &Value) -> R {
@@ -9034,6 +9126,7 @@ fn graphic_display_options(s: &mut Session, p: &Value) -> R {
         edges: on("edges")?.unwrap_or(was.edges),
         silhouette: silhouette.unwrap_or(was.silhouette),
         ambient_shadows: on("ambient_shadows")?.unwrap_or(was.ambient_shadows),
+        sun_shadows: on("sun_shadows")?.unwrap_or(was.sun_shadows),
     };
     let view = match view {
         None if now != was => Some(s.model_mut().insert(Element::View3D(View3D::default_view()))),
@@ -9044,7 +9137,161 @@ fn graphic_display_options(s: &mut Session, p: &Value) -> R {
     {
         v3.display = now;
     }
-    Ok(json!({"view": view, "edges": now.edges, "silhouette": now.silhouette, "ambient_shadows": now.ambient_shadows}))
+    Ok(json!({"view": view, "edges": now.edges, "silhouette": now.silhouette, "ambient_shadows": now.ambient_shadows,
+        "sun_shadows": now.sun_shadows}))
+}
+
+fn kml_export(s: &mut Session, p: &Value) -> R {
+    let c = "kml_export";
+    only(c, p, &["path", "level", "latitude", "longitude"])?;
+    let m = &s.model;
+    let path = PathBuf::from(string(c, p, "path")?.ok_or_else(|| bad(c, "`path` is required: a .kmz, or a .kml"))?);
+    let level = if absent(p.get("level")) { None } else { m.elements.id(level_param(c, m, p, "level")?) };
+    let origin = match (num(c, p, "latitude")?, num(c, p, "longitude")?) {
+        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => (lat, lon),
+        (Some(_), Some(_)) => return Err(bad(c, "`latitude` is -90 to 90 and `longitude` -180 to 180")),
+        (None, None) => crate::sun::place(m).ok_or_else(|| {
+            bad(c, "the project has no place yet: give `latitude` and `longitude` near the building (Google Maps copies them)")
+        })?,
+        _ => return Err(bad(c, "give both `latitude` and `longitude`")),
+    };
+    let kmz = ext(&path) == "kmz";
+    if !kmz && ext(&path) != "kml" {
+        return Err(bad(c, "write a .kmz or a .kml"));
+    }
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "plan".into());
+    let image = if kmz { "plan.png".to_string() } else { format!("{stem}.png") };
+    let w = crate::kml::write(m, level, origin, &image).map_err(|e| bad(c, e))?;
+    let mut written = vec![path.clone()];
+    if kmz {
+        let parts = [
+            crate::xlsx::Part { name: "doc.kml", data: w.kml.as_bytes(), store: false },
+            crate::xlsx::Part { name: "plan.png", data: &w.png, store: true },
+        ];
+        std::fs::write(&path, crate::xlsx::zip(&parts)).map_err(|e| bad(c, format!("{}: {e}", path.display())))?;
+    } else {
+        std::fs::write(&path, &w.kml).map_err(|e| bad(c, format!("{}: {e}", path.display())))?;
+        let png = path.with_file_name(&image);
+        std::fs::write(&png, &w.png).map_err(|e| bad(c, format!("{}: {e}", png.display())))?;
+        written.push(png);
+    }
+    let b = w.box_;
+    Ok(json!({"written": written, "level": w.level, "origin": {"latitude": origin.0, "longitude": origin.1},
+        "box": {"north": b.north, "south": b.south, "east": b.east, "west": b.west, "rotation": b.rotation}}))
+}
+
+fn kml_import(s: &mut Session, p: &Value) -> R {
+    let c = "kml_import";
+    only(c, p, &["path", "level"])?;
+    let path = PathBuf::from(string(c, p, "path")?.ok_or_else(|| bad(c, "`path` is required: the KML or KMZ Google Earth saved"))?);
+    let level = if absent(p.get("level")) { None } else { s.model.elements.id(level_param(c, &s.model, p, "level")?) };
+    let size = std::fs::metadata(&path).map_err(|e| bad(c, format!("{}: {e}", path.display())))?.len();
+    if size > (crate::kml::MAX_KML as u64) * 4 {
+        return Err(bad(c, format!("{} is {} MB, more than a KML of one building comes to", path.display(), size >> 20)));
+    }
+    let bytes = std::fs::read(&path).map_err(|e| bad(c, format!("{}: {e}", path.display())))?;
+    let text = crate::kml::text_of(&bytes).map_err(|e| bad(c, e))?;
+    let ((lat, lon), north) = crate::kml::place_of(&s.model, level, &text).map_err(|e| bad(c, e))?;
+    let (lat, lon) = ((lat * 1e8).round() / 1e8, (lon * 1e8).round() / 1e8);
+    let north = (north * 1e6).round() / 1e6;
+    let site = s.model.coordinates.active.clone();
+    location(s, &json!({"name": site, "angle": north}))?;
+    let mut sun = s.model.sun.clone();
+    (sun.latitude, sun.longitude) = (Some(lat), Some(lon));
+    if sun != s.model.sun {
+        s.model_mut().sun = sun;
+    }
+    Ok(json!({"latitude": lat, "longitude": lon, "true_north": north, "maps": crate::sun::maps_url(lat, lon)}))
+}
+
+/// The keys of the project's Sun Settings that `sun_settings` takes.
+const SUN_KEYS: [&str; 12] =
+    ["latitude", "longitude", "utc_offset", "time_zone", "study", "date", "time", "from", "to", "interval", "end_date", "days"];
+
+fn sun_settings(s: &mut Session, p: &Value) -> R {
+    let c = "sun_settings";
+    let given = match p {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(o) => o.clone(),
+        other => return Err(bad(c, format!("give its settings as an object, not {other}"))),
+    };
+    let mut given = given;
+    if let Some(k) = given.keys().find(|k| !SUN_KEYS.contains(&k.as_str()) && !["shadows", "view", "place"].contains(&k.as_str())) {
+        return Err(bad(c, format!("`{k}` isn't a sun setting; it takes {}, place, shadows and view", SUN_KEYS.join(", "))));
+    }
+    // A place as Google Maps copies it, or in degrees, minutes and seconds.
+    match given.remove("place") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(t)) => {
+            if given.contains_key("latitude") || given.contains_key("longitude") {
+                return Err(bad(c, "give `place`, or `latitude` and `longitude`, not both"));
+            }
+            let (lat, lon) = crate::sun::parse_place(&t).map_err(|e| bad(c, e))?;
+            given.insert("latitude".into(), json!(lat));
+            given.insert("longitude".into(), json!(lon));
+        }
+        Some(v) => return Err(bad(c, format!("`place` is text (44.40651, 8.93386), not {v}"))),
+    }
+    // The settings given merged into those the project has, read as strictly as a file's are not.
+    let mut now = serde_json::to_value(&s.model.sun).map_err(|e| bad(c, e.to_string()))?;
+    if let Value::Object(o) = &mut now {
+        for k in SUN_KEYS {
+            match given.get(k) {
+                Some(Value::Null) => {
+                    o.remove(k);
+                }
+                Some(v) => {
+                    o.insert(k.to_string(), v.clone());
+                }
+                None => {}
+            }
+        }
+    }
+    let sun: crate::sun::Sun = serde_json::from_value(now).map_err(|e| bad(c, format!("{e}")))?;
+    sun.check().map_err(|e| bad(c, e))?;
+    if sun != s.model.sun {
+        s.model_mut().sun = sun;
+    }
+    let view = match given.get("shadows") {
+        v if absent(v) => None,
+        Some(Value::Bool(on)) => {
+            let mut q = json!({"sun_shadows": on});
+            if let Some(v) = given.get("view").filter(|v| !v.is_null()) {
+                q["view"] = v.clone();
+            }
+            graphic_display_options(s, &q)?.get("view").cloned()
+        }
+        Some(v) => return Err(bad(c, format!("`shadows` must be true or false, got {v}"))),
+        None => None,
+    };
+    let m = &s.model;
+    let at = |moment: crate::sun::Moment| {
+        let place = crate::sun::position_at(m, moment);
+        let mut out = json!({"date": moment.day.text(), "time": crate::sun::clock(moment.minutes)});
+        if let Some(p) = place {
+            let round = |x: f64| (x * 1000.0).round() / 1000.0;
+            out["altitude"] = json!(round(p.altitude));
+            out["azimuth"] = json!(round(p.azimuth));
+            out["toward"] = json!(crate::sun::toward(p, crate::sun::true_north(m)).map(|x| (x * 1e6).round() / 1e6));
+        }
+        out
+    };
+    let place = crate::sun::place(m);
+    let mut out = json!({
+        "settings": serde_json::to_value(&m.sun).unwrap_or_default(),
+        "place": place.map(|(lat, lon)| json!({"latitude": lat, "longitude": lon, "time_zone": m.sun.zone(lat, lon).name(),
+            "utc_offset": m.sun.still().map(|at| m.sun.offset(lat, lon, at)), "maps": crate::sun::maps_url(lat, lon)})),
+        "true_north": crate::sun::true_north(m),
+        "still": m.sun.still().map(at),
+        "frames": m.sun.frames().into_iter().map(at).collect::<Vec<_>>(),
+    });
+    if place.is_none() {
+        out["note"] = json!("no place for the sun: give `latitude` and `longitude`, or a map system to the site");
+    }
+    if let Some(v) = view {
+        out["view"] = v;
+    }
+    Ok(out)
 }
 
 /// `[x, y, z]` in mm within the model's limits, or an error naming `key`.

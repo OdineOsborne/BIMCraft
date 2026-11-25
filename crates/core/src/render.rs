@@ -5716,6 +5716,14 @@ pub fn png(d: &Drawing) -> Result<Vec<u8>, String> {
     pm.encode_png().map_err(|e| e.to_string())
 }
 
+/// `d` as a PNG on nothing: transparent where it draws no ink and no fill, as a picture laid over another (Google Earth's
+/// ground overlay) wants it.
+pub fn png_clear(d: &Drawing) -> Result<Vec<u8>, String> {
+    let mut pm = Pixmap::new(d.view.width, d.view.height).ok_or("the image size is out of range")?;
+    paint(&mut pm, d, Transform::identity(), None);
+    pm.encode_png().map_err(|e| e.to_string())
+}
+
 /// The most pixels [`raster`] makes: a page at 1200 dpi on A0 is about 700 million, too many for memory; this is A1 at 600.
 pub const MAX_RASTER_PIXELS: u64 = 300_000_000;
 

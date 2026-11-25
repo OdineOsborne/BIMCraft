@@ -73,6 +73,10 @@ pub struct DisplayOptions {
     pub silhouette: u32,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ambient_shadows: bool,
+    /// Lit by the project's sun (its Sun Settings' moment, `sun.rs`), each surface casting its shadow: Revit's Lighting >
+    /// Cast Shadows with the Sun. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sun_shadows: bool,
 }
 
 fn shown() -> bool {
@@ -85,7 +89,7 @@ fn is_none(px: &u32) -> bool {
 
 impl Default for DisplayOptions {
     fn default() -> DisplayOptions {
-        DisplayOptions { edges: true, silhouette: 0, ambient_shadows: false }
+        DisplayOptions { edges: true, silhouette: 0, ambient_shadows: false, sun_shadows: false }
     }
 }
 
@@ -93,6 +97,43 @@ impl DisplayOptions {
     pub fn is_default(&self) -> bool {
         *self == DisplayOptions::default()
     }
+}
+
+/// How lit a surface the sun doesn't reach is, in its own shadow or another's (and every surface while the sun is down); one
+/// square to the sun is lit [`SUN_AMBIENT`] + [`SUN_DIRECT`].
+pub const SUN_AMBIENT: f64 = 0.55;
+pub const SUN_DIRECT: f64 = 0.45;
+/// The sun's depth map's side, texels.
+pub const SUN_MAP: u32 = 2048;
+
+/// What the sun sees of a scene: a parallel picture looking down the way from the sun, each texel holding how near the sun the
+/// nearest opaque surface there is (larger nearer; `-inf` where nothing is). A point is in shadow where something stands nearer
+/// the sun than it on its texel, by more than `bias` mm (a few texels' worth, so a surface doesn't shadow itself).
+#[derive(Clone, Debug)]
+pub struct SunMap {
+    pub cam: Camera,
+    pub depth: Vec<f32>,
+    pub bias: f64,
+    /// The unit way toward the sun, as the map looks: the light's direction.
+    pub toward: P3,
+}
+
+impl SunMap {
+    /// Whether the sun reaches point `p`: none of the scene's opaque surfaces stands between them.
+    pub fn lit(&self, p: P3) -> bool {
+        let (x, y, z) = self.cam.project(p);
+        let (w, h) = (self.cam.width as usize, self.cam.height as usize);
+        if !(x >= 0.0 && y >= 0.0 && (x as usize) < w && (y as usize) < h) {
+            return true;
+        }
+        self.depth.get(y as usize * w + x as usize).is_none_or(|d| f64::from(*d) <= z + self.bias)
+    }
+}
+
+/// How lit a surface of unit normal `n` is under the sun `toward` it (unit), its shadows aside: [`SUN_AMBIENT`] where the sun is
+/// down.
+pub fn sun_light(n: P3, toward: P3) -> f64 {
+    SUN_AMBIENT + if toward[2] > 0.0 { SUN_DIRECT * dot(n, toward).max(0.0) } else { 0.0 }
 }
 
 /// The widest silhouette, px.
@@ -2974,6 +3015,55 @@ impl Scene {
         dots
     }
 
+    /// What the sun `toward` (unit, model axes) sees of what `look` shows: none while it is down, or with nothing to see. The
+    /// surfaces that cast shadows are those the view shows opaque, inside its section box.
+    pub fn sun_map(&self, look: &Look, toward: P3) -> Option<SunMap> {
+        self.sun_map_sized(look, toward, SUN_MAP)
+    }
+
+    /// [`Scene::sun_map`] `side` texels square (16 to [`SUN_MAP`]): a coarser one for a study that asks it often.
+    pub fn sun_map_sized(&self, look: &Look, toward: P3, side: u32) -> Option<SunMap> {
+        let side_px = side.clamp(16, SUN_MAP);
+        if toward[2] <= 0.0 || self.tris.is_empty() {
+            return None;
+        }
+        let azimuth = toward[1].atan2(toward[0]).to_degrees();
+        let elevation = toward[2].clamp(-1.0, 1.0).asin().to_degrees();
+        let plain = look.is_plain();
+        let casts = |t: &Tri| (plain || look.shows(t.owner)) && look.forms_show(t.vis, false) && t.alpha(look) == 0;
+        let probe = Camera { azimuth, elevation, scale: 1.0, target: [0.0; 3], width: 2, height: 2, lens: None };
+        let (_, right, up) = probe.axes();
+        let section = look.section_box();
+        let inside = |p: P3| section.is_none_or(|(lo, hi)| (0..3).all(|k| lo[k] - 1.0 <= p[k] && p[k] <= hi[k] + 1.0));
+        let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+        let mut centre = [0.0; 3];
+        let mut n = 0.0;
+        for t in self.tris.iter().filter(|t| casts(t)) {
+            for p in t.p.iter().filter(|p| inside(**p)) {
+                let (x, y) = (dot(*p, right), dot(*p, up));
+                (lo[0], lo[1], hi[0], hi[1]) = (lo[0].min(x), lo[1].min(y), hi[0].max(x), hi[1].max(y));
+                centre = add(centre, *p);
+                n += 1.0;
+            }
+        }
+        if n == 0.0 || !(hi[0] > lo[0] || hi[1] > lo[1]) {
+            return None;
+        }
+        // Centred across the way to the sun on what it sees; along it, anywhere on that line.
+        let mid = mul(centre, 1.0 / n);
+        let (cx, cy) = ((lo[0] + hi[0]) / 2.0 - dot(mid, right), (lo[1] + hi[1]) / 2.0 - dot(mid, up));
+        let target = add(mid, add(mul(right, cx), mul(up, cy)));
+        let across = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0);
+        let scale = f64::from(side_px) * 0.98 / across;
+        let cam = Camera { azimuth, elevation, scale, target, width: side_px, height: side_px, lens: None };
+        let side = side_px as usize;
+        let (mut depth, mut hit, mut lit) = (vec![f32::NEG_INFINITY; side * side], vec![u32::MAX; side * side], vec![0.0; side * side]);
+        let cut = section.map(|b| Boxed::new(&cam, b));
+        self.raster((&cam, None, cut.as_ref()), (side, side), casts, None, &|_| None, (&mut depth, &mut hit, &mut lit));
+        let (back, ..) = cam.axes();
+        Some(SunMap { cam, depth, bias: 2.5 / scale + 2.0, toward: back })
+    }
+
     fn picture(&self, cam: &Camera, clip: Option<&Clip>, tints: &[(Id, Rgb)], look: &Look) -> Image {
         self.picture_cancellable(cam, clip, tints, look, &|| false)
     }
@@ -3001,9 +3091,16 @@ impl Scene {
         // The side of a face the camera sees: in perspective, the side the eye is on.
         let eye = cam.eye();
         let toward = |p: P3| eye.map_or(back, |e| sub(e, p));
-        // Lit from over the viewer's left shoulder; a face turned away from the light keeps 62%.
+        // Lit from over the viewer's left shoulder; a face turned away from the light keeps 62%. Under the sun (the view's
+        // Cast Shadows, not in hidden line or a section), lit by it and in the shadows of what stands between.
         let light = unit(add(add(mul(right, -0.35), mul(up, 0.55)), mul(back, 0.75)));
-        let lit = |n: P3| 0.62 + 0.38 * dot(n, light).max(0.0);
+        let sun = look.sun().filter(|_| !flat && clip.is_none());
+        let sun_map = sun.and_then(|s| self.sun_map(look, s));
+        let sun = sun_map.as_ref().map(|m| m.toward).or(sun);
+        let lit = |n: P3| match sun {
+            Some(s) => sun_light(n, s),
+            None => 0.62 + 0.38 * dot(n, light).max(0.0),
+        };
         let paint = |color: Rgb, k: f64| {
             let c = |v: u8| (f64::from(v) * k).round() as u8;
             Rgb(c(color.0), c(color.1), c(color.2))
@@ -3120,6 +3217,16 @@ impl Scene {
                 (_, Some((owner, c)), _) => tints.get(&owner).map_or(c, |t| mix(c, *t)),
                 (true, ..) => tint.copied().unwrap_or_else(edge_of),
                 (false, _, Some(s)) => {
+                    // In the sun's shadow: lit as a face it doesn't reach is.
+                    let at =
+                        || cam.point_at(((k % w) as f64 + 0.5, (k / w) as f64 + 0.5), f64::from(depth.get(k).copied().unwrap_or_default()));
+                    let s = match (&sun_map, tri(k).and_then(|t| Some((t, self.tris.get(t)?)))) {
+                        (Some(map), Some((t, face))) if !map.lit(at()) => {
+                            let base = textured(t, k, depth.get(k).copied().unwrap_or_default()).unwrap_or_else(|| colour(face));
+                            paint(base, SUN_AMBIENT)
+                        }
+                        _ => s,
+                    };
                     let s = shadows.as_ref().and_then(|v| v.get(k)).map_or(s, |l| paint(s, f64::from(*l)));
                     tint.map_or(s, |c| mix(s, *c))
                 }
@@ -3746,6 +3853,11 @@ impl Camera {
         let back = [e.cos() * a.cos(), e.cos() * a.sin(), e.sin()];
         let right = [-a.sin(), a.cos(), 0.0];
         (back, right, cross(back, right))
+    }
+
+    /// Toward the camera, and the picture's right and up, in the model: for a front end that projects as the camera does.
+    pub fn axes_of(&self) -> (P3, P3, P3) {
+        self.axes()
     }
 
     pub(crate) fn projector(&self) -> Projector {
@@ -5853,17 +5965,17 @@ mod tests {
     fn graphic_display_options_are_set_read_kept_in_the_file_undone_and_refused_when_wrong() {
         use serde_json::json;
         let mut s = house();
-        let none = json!({"view": null, "edges": true, "silhouette": 0, "ambient_shadows": false});
+        let none = json!({"view": null, "edges": true, "silhouette": 0, "ambient_shadows": false, "sun_shadows": false});
         assert_eq!(s.execute("graphic_display_options", &json!({})).unwrap(), none);
         assert!(s.model.default_3d().is_none(), "reading makes no view");
         let r = s.execute("graphic_display_options", &json!({"silhouette": 3, "ambient_shadows": true})).unwrap();
         let v = s.model.default_3d().unwrap();
-        assert_eq!(r, json!({"view": v, "edges": true, "silhouette": 3, "ambient_shadows": true}));
+        assert_eq!(r, json!({"view": v, "edges": true, "silhouette": 3, "ambient_shadows": true, "sun_shadows": false}));
         // What is left out stays; by GD, as Revit's shortcut, and by the view's name.
         let r = s.execute("GD", &json!({"view": "{3D}", "edges": false})).unwrap();
-        assert_eq!(r, json!({"view": v, "edges": false, "silhouette": 3, "ambient_shadows": true}));
+        assert_eq!(r, json!({"view": v, "edges": false, "silhouette": 3, "ambient_shadows": true, "sun_shadows": false}));
         let shown = Look::of_3d(&s.model).display();
-        assert_eq!(shown, DisplayOptions { edges: false, silhouette: 3, ambient_shadows: true });
+        assert_eq!(shown, DisplayOptions { edges: false, silhouette: 3, ambient_shadows: true, sun_shadows: false });
         // Kept in the file, and read back.
         let (m, left_out) = Model::read(&s.model.to_json().unwrap()).unwrap();
         assert!(left_out.is_empty(), "{left_out:?}");
@@ -5891,7 +6003,10 @@ mod tests {
         assert!(wide.check().unwrap_err().contains("silhouette 40 px wide"));
         // Undone, a step at a time.
         s.execute("undo", &json!({})).unwrap();
-        assert_eq!(Look::of_3d(&s.model).display(), DisplayOptions { edges: true, silhouette: 3, ambient_shadows: true });
+        assert_eq!(
+            Look::of_3d(&s.model).display(),
+            DisplayOptions { edges: true, silhouette: 3, ambient_shadows: true, sun_shadows: false }
+        );
         s.execute("undo", &json!({})).unwrap();
         assert_eq!(Look::of_3d(&s.model).display(), DisplayOptions::default());
     }

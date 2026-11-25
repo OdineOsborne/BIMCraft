@@ -2773,6 +2773,12 @@ fn hostile_params_never_panic_or_break_the_model() {
         json!({"view": "{3D}", "silhouette": 1e300, "edges": "x", "ambient_shadows": 5}),
         json!({"view": "Level 1", "silhouette": -1, "edges": false}),
         json!({"silhouette": 10, "ambient_shadows": true, "edges": false}),
+        // Sun settings: a place off the earth or garbled, a study of too many frames; Google Earth's files from nowhere.
+        json!({"latitude": 1e300, "longitude": -1e300, "utc_offset": "x", "study": 5, "sun_shadows": 5}),
+        json!({"place": "x", "time_zone": [], "date": "9999-99-99", "interval": 1e300, "shadows": 5}),
+        json!({"place": "44°99'N 8°E", "study": "multi_day", "date": "2026-01-01", "end_date": "2026-12-31", "interval": 1}),
+        json!({"path": "/nonexistent/x.kml", "latitude": 95, "longitude": 8, "level": []}),
+        json!({"format": "png", "view": "{3D}", "folder": "/nonexistent", "sun_study": true}),
         // Work planes: a reference plane of no line, of no `up`, out of reach; hosts that aren't, and a form's host given oddly.
         json!({"start": [0, 0, 0], "end": [1e300, 0, 0], "up": [0, 0, 0]}),
         json!({"start": [0, 0], "end": [1000, 0], "up": [1, 0, 0], "name": "a\nb"}),

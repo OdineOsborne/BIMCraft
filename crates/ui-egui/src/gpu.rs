@@ -26,7 +26,7 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// each (the fourth 0), and its four words. 44 bytes, not the 52 of floats.
 const STRIDE: u64 = 44;
 /// The view's 11 vec4s, and its two marks' 7 each.
-const GLOBALS: u64 = (11 + MARKS as u64 * 7) * 16;
+const GLOBALS: u64 = (16 + MARKS as u64 * 7) * 16;
 /// How many marks a picture has room for: the work plane and its patch.
 pub(crate) const MARKS: usize = 2;
 /// A section box: its least corner and its greatest, in the model.
@@ -478,6 +478,10 @@ pub struct Gpu {
     pub(crate) marks: Vec<PlaneMark>,
     /// Pass 5: the marks, blended over the picture.
     marking: wgpu::RenderPipeline,
+    /// The way toward the sun the picture is lit by, and its depth map on the card (`set_sun`): what it shadows by.
+    sun_toward: Option<[f64; 3]>,
+    sun_shown: Option<Arc<bimcraft_core::view3d::SunMap>>,
+    sun_buffer: (wgpu::Buffer, u64),
 }
 
 /// The most bytes a buffer of vertices holds, whatever the card allows: some drivers place a very large buffer badly.
@@ -831,6 +835,7 @@ impl Gpu {
                 buffer(storage, 3, fragment),
                 buffer(storage, 4, fragment),
                 buffer(storage, 5, vertex),
+                buffer(storage, 6, fragment),
             ],
         });
         let texture = |binding: u32, sample_type| wgpu::BindGroupLayoutEntry {
@@ -1006,6 +1011,7 @@ impl Gpu {
         });
         let segments = (Gpu::storage(&device, SEGMENT), SEGMENT);
         caught(guard)?;
+        let sun_buffer = (Gpu::storage(&device, 4), 4);
         Ok(Gpu {
             device,
             queue,
@@ -1044,6 +1050,9 @@ impl Gpu {
             swapped_ink: false,
             marks: Vec::new(),
             marking,
+            sun_toward: None,
+            sun_shown: None,
+            sun_buffer,
         })
     }
 
@@ -1059,6 +1068,34 @@ impl Gpu {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
+    }
+
+    /// The sun the picture is lit by (none, lit from over the viewer's shoulder as ever), and its depth map
+    /// (`Scene::sun_map`), sent to the card when either changes: the picture is then made again.
+    pub(crate) fn set_sun(&mut self, toward: Option<[f64; 3]>, map: Option<Arc<bimcraft_core::view3d::SunMap>>) {
+        let same_map = match (&self.sun_shown, &map) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_map && self.sun_toward == toward {
+            return;
+        }
+        if let Some(m) = map.as_ref().filter(|_| !same_map) {
+            // Nothing there is as far from the sun as can be.
+            let bytes: Vec<u8> = m.depth.iter().flat_map(|d| if d.is_finite() { *d } else { -3.0e38 }.to_le_bytes()).collect();
+            if bytes.len() as u64 > self.sun_buffer.1 {
+                self.sun_buffer = (Gpu::storage(&self.device, bytes.len() as u64), bytes.len() as u64);
+                for up in [&mut self.mesh, &mut self.parked].into_iter().flatten() {
+                    up.bind = None;
+                }
+            }
+            self.queue.write_buffer(&self.sun_buffer.0, 0, &bytes);
+        }
+        (self.sun_toward, self.sun_shown) = (toward, map);
+        if let Some(up) = &mut self.mesh {
+            up.progress = None;
+        }
     }
 
     /// Where egui finds the last picture drawn.
@@ -1397,6 +1434,23 @@ impl Gpu {
         let d = mesh.display;
         let silhouette = d.silhouette.min(bimcraft_core::view3d::MAX_SILHOUETTE) as f32;
         put(&mut globals, &[if d.edges { 1.0 } else { 0.0 }, silhouette, if d.ambient_shadows { 1.0 } else { 0.0 }, 0.0]);
+        // The sun, and its depth map, as the processor lights and shadows by them.
+        let sun_on = self.sun_toward.filter(|_| !mesh.lines && !mesh.wireframe);
+        let toward = sun_on.map_or([0.0; 3], |t| t.map(|x| x as f32));
+        put(&mut globals, &[toward[0], toward[1], toward[2], if sun_on.is_some() { 1.0 } else { 0.0 }]);
+        match self.sun_shown.as_ref().filter(|_| sun_on.is_some()) {
+            Some(map) => {
+                let (back, right, up) = map.cam.axes_of();
+                let f = |v: [f64; 3]| v.map(|x| x as f32);
+                let (b, r, u) = (f(back), f(right), f(up));
+                let aim = std::array::from_fn::<f32, 3, _>(|i| (map.cam.target[i] - mesh.origin[i]) as f32);
+                put(&mut globals, &[r[0], r[1], r[2], map.cam.scale as f32]);
+                put(&mut globals, &[u[0], u[1], u[2], map.cam.width as f32]);
+                put(&mut globals, &[b[0], b[1], b[2], map.bias as f32]);
+                put(&mut globals, &[aim[0], aim[1], aim[2], 1.0]);
+            }
+            None => put(&mut globals, &[0.0; 16]),
+        }
         // The section box from the mesh's origin, as a surface's point is.
         let (lo, hi) = cut.unwrap_or_default();
         let from = |p: [f64; 3]| std::array::from_fn::<f32, 3, _>(|i| (p[i] - mesh.origin[i]) as f32);
@@ -1509,6 +1563,7 @@ impl Gpu {
                         entry(3, &up.skins),
                         entry(4, &up.texels),
                         entry(5, &up.planes),
+                        entry(6, &self.sun_buffer.0),
                     ],
                 })
             })
@@ -3009,6 +3064,47 @@ floor {}"#,
         let darker = a.iter().zip(b).filter(|(p, q)| (0..3).all(|i| q[i] < p[i])).count();
         let lighter = a.iter().zip(b).filter(|(p, q)| (0..3).any(|i| q[i] > p[i])).count();
         assert!(darker > 500 && lighter == 0, "{darker} pixels darker, {lighter} lighter");
+    }
+
+    #[test]
+    fn the_card_casts_the_suns_shadows_as_the_processor_does() {
+        let Some(mut gpu) = headless() else {
+            eprintln!("no graphics adapter here: the card's sun shadows are not compared");
+            return;
+        };
+        let mut s = sample();
+        let (scene, look) = (Scene::new(&s.model), Look::of_3d(&s.model));
+        let cam = scene.fit_in(AZIMUTH, ELEVATION, 640, 480, &look);
+        let mesh = Arc::new(Mesh::new(&scene, &look).unwrap());
+        gpu.draw(&mesh, &cam, &[], PAPER).unwrap();
+        let plain = read(&gpu);
+        // Milan on midsummer's afternoon, the 3D view casting the sun's shadows.
+        let sun = serde_json::json!({"latitude": 45.46, "longitude": 9.19, "utc_offset": 2, "date": "2026-06-21", "time": "16:00", "shadows": true});
+        s.execute("sun_settings", &sun).unwrap();
+        let (scene, look) = (Scene::new(&s.model), Look::of_3d(&s.model));
+        let toward = look.sun();
+        let map = toward.and_then(|t| scene.sun_map(&look, t)).map(Arc::new);
+        assert!(toward.is_some() && map.is_some());
+        gpu.set_sun(toward, map);
+        let mesh = Arc::new(Mesh::new(&scene, &look).unwrap());
+        let cpu = scene.render_in(&cam, &[], &look);
+        gpu.draw(&mesh, &cam, &[], PAPER).unwrap();
+        let pixels = read(&gpu);
+        let far = |a: &[u8], b: &[u8]| a[..3].iter().zip(&b[..3]).any(|(x, y)| x.abs_diff(*y) > 6);
+        let n = pixels.len() / 4;
+        let wrong = (0..n).filter(|&k| far(&pixels[4 * k..4 * k + 4], &cpu.rgba[4 * k..4 * k + 4])).count();
+        // A texel's worth at a shadow's edge is all they may differ by.
+        assert!(wrong * 100 < n, "{wrong} of {n} pixels differ from the processor's picture");
+        // And it is another picture than the one lit over the viewer's shoulder.
+        let changed = (0..n).filter(|&k| far(&pixels[4 * k..4 * k + 4], &plain[4 * k..4 * k + 4])).count();
+        assert!(changed * 20 > n, "only {changed} of {n} pixels changed under the sun");
+        // The sun set again to none, the card lights as before.
+        gpu.set_sun(None, None);
+        s.execute("graphic_display_options", &serde_json::json!({"sun_shadows": false})).unwrap();
+        let mesh = Arc::new(Mesh::new(&Scene::new(&s.model), &Look::of_3d(&s.model)).unwrap());
+        gpu.draw(&mesh, &cam, &[], PAPER).unwrap();
+        let back = read(&gpu);
+        assert!((0..n).filter(|&k| far(&back[4 * k..4 * k + 4], &plain[4 * k..4 * k + 4])).count() * 200 < n);
     }
 
     #[test]

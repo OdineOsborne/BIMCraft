@@ -430,6 +430,10 @@ fn is_yes(b: &bool) -> bool {
     *b
 }
 
+fn is_default_sun(s: &crate::sun::Sun) -> bool {
+    *s == crate::sun::Sun::default()
+}
+
 fn is_zero(x: &f64) -> bool {
     *x == 0.0
 }
@@ -3928,6 +3932,9 @@ pub struct Model {
     /// opens the rest, so it took no `FORMAT` step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub georeference: Option<Georeference>,
+    /// Its place under the sun and its Sun Settings (`sun.rs`): an older BIMCraft leaves it out of a file and opens the rest.
+    #[serde(default, skip_serializing_if = "is_default_sun")]
+    pub sun: crate::sun::Sun,
     /// The elements pinned where they are, by GUID: commands that place, draw or delete them refuse them until `unpin`. One of
     /// FORMAT 18's: a build that reads up to 17 would leave it out of a file and let them move.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -4051,6 +4058,7 @@ impl Model {
             distribution_systems: crate::electrical::distribution_systems(),
             wire_types: crate::electrical::wire_types(),
             georeference: None,
+            sun: Default::default(),
             demand_factors: BTreeMap::new(),
             coordinates: crate::coordinates::Coordinates::named(language.word(crate::coordinates::INTERNAL)),
             elements: Elements::new(),
@@ -7809,6 +7817,7 @@ impl Model {
         if let Some(g) = &self.georeference {
             g.check().map_err(|e| format!("the project's georeference: {e}"))?;
         }
+        self.sun.check().map_err(|e| format!("the project's sun settings: {e}"))?;
         self.coordinates.check()?;
         for (n, x) in &self.materials {
             for p in [&x.cut_pattern, &x.surface_pattern].into_iter().flatten() {
@@ -9661,6 +9670,7 @@ impl Model {
             distribution_systems,
             wire_types,
             georeference,
+            sun,
             pinned,
             demand_factors,
             coordinates,
@@ -9717,6 +9727,7 @@ impl Model {
             && *distribution_systems == o.distribution_systems
             && *wire_types == o.wire_types
             && *georeference == o.georeference
+            && *sun == o.sun
             && *pinned == o.pinned
             && *demand_factors == o.demand_factors
             && *coordinates == o.coordinates

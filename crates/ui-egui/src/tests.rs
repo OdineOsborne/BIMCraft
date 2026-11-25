@@ -6411,6 +6411,7 @@ mod spacemouse;
 mod spots;
 mod standards;
 mod start;
+mod sun;
 mod templates;
 mod themes;
 mod titlebar;

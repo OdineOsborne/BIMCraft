@@ -393,6 +393,11 @@ impl BimApp {
                                 }
                             });
                             self.work_plane_button(ui);
+                            // Revit's Sun Path and Shadows: the panel of the sun's place, date and time, and Cast Shadows.
+                            let tip = msg!("Sun and Shadows: the sun's place, date and time, and the shadows it casts in the 3D view");
+                            if small_button(ui, Icon::Sun, "Sun and Shadows", self.sun.open, tip).clicked() {
+                                self.toggle_sun_panel();
+                            }
                             ui.separator();
                         }
                         _ => {}

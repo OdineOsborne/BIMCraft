@@ -196,65 +196,81 @@ fn unescape(s: &str) -> String {
 /// than `budget` bytes. Every other part, the other sheets among them, is passed over unread.
 fn zip_entries(b: &[u8], budget: u64) -> Result<Vec<(String, Vec<u8>)>, String> {
     const NOT: &str = "it isn't a workbook";
+    let listed = zip_listed(b, &|name| name == "xl/sharedStrings.xml" || (name.starts_with("xl/worksheets/") && name.ends_with(".xml")))
+        .ok_or(NOT)?;
+    let first = listed.iter().map(|e| &e.0).filter(|n| n.starts_with("xl/worksheets/")).min_by_key(|n| (n.len(), n.as_str())).cloned();
+    let mut left = budget;
+    let mut out = Vec::new();
+    for entry in listed {
+        if entry.0 != "xl/sharedStrings.xml" && Some(&entry.0) != first.as_ref() {
+            continue;
+        }
+        let body = zip_inflate(b, &entry, left).map_err(|e| e.unwrap_or_else(|| NOT.to_string()))?;
+        let size = body.len() as u64;
+        if size > left {
+            return Err(format!("its first sheet and its shared strings come to more than the {} MB a workbook is read to", budget >> 20));
+        }
+        left -= size;
+        out.push((entry.0, body));
+    }
+    Ok(out)
+}
+
+/// A zip's part as its central directory lists it: its name, how it is compressed, its compressed size and where its local
+/// header is.
+pub(crate) type Listed = (String, usize, usize, usize);
+
+/// The parts of zip `b` whose names `wanted` takes, from its central directory, nothing inflated; none for what is no zip.
+pub(crate) fn zip_listed(b: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<Listed>> {
     let u16_at = |at: usize| -> Option<usize> { Some(usize::from(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))) };
     let u32_at = |at: usize| -> Option<usize> {
         Some(u32::from_le_bytes([*b.get(at)?, *b.get(at + 1)?, *b.get(at + 2)?, *b.get(at + 3)?]) as usize)
     };
     // The end of central directory record is within the last 64 KB, comment and all.
     let from = b.len().saturating_sub(65_557);
-    let tail = b.get(from..).ok_or(NOT)?;
-    let eocd = tail.windows(4).rposition(|w| w == b"PK\x05\x06").map(|i| i + from).ok_or(NOT)?;
-    let count = u16_at(eocd + 10).ok_or(NOT)?;
-    let mut at = u32_at(eocd + 16).ok_or(NOT)?;
-    // (name, method, compressed size, local header) of the shared strings and of each worksheet.
-    let mut listed: Vec<(String, usize, usize, usize)> = Vec::new();
+    let tail = b.get(from..)?;
+    let eocd = tail.windows(4).rposition(|w| w == b"PK\x05\x06").map(|i| i + from)?;
+    let count = u16_at(eocd + 10)?;
+    let mut at = u32_at(eocd + 16)?;
+    let mut listed = Vec::new();
     for _ in 0..count {
         if b.get(at..at.saturating_add(4)) != Some(b"PK\x01\x02") {
-            return Err(NOT.into());
+            return None;
         }
-        let method = u16_at(at + 10).ok_or(NOT)?;
-        let compressed = u32_at(at + 20).ok_or(NOT)?;
-        let (name_len, extra, comment) = (u16_at(at + 28).ok_or(NOT)?, u16_at(at + 30).ok_or(NOT)?, u16_at(at + 32).ok_or(NOT)?);
-        let local = u32_at(at + 42).ok_or(NOT)?;
-        let name = String::from_utf8_lossy(b.get(at + 46..at + 46 + name_len).ok_or(NOT)?).into_owned();
+        let method = u16_at(at + 10)?;
+        let compressed = u32_at(at + 20)?;
+        let (name_len, extra, comment) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?);
+        let local = u32_at(at + 42)?;
+        let name = String::from_utf8_lossy(b.get(at + 46..at + 46 + name_len)?).into_owned();
         at = at + 46 + name_len + extra + comment;
-        if name == "xl/sharedStrings.xml" || (name.starts_with("xl/worksheets/") && name.ends_with(".xml")) {
+        if wanted(&name) {
             listed.push((name, method, compressed, local));
         }
     }
-    let first = listed.iter().map(|e| &e.0).filter(|n| n.starts_with("xl/worksheets/")).min_by_key(|n| (n.len(), n.as_str())).cloned();
-    let mut left = budget;
-    let mut out = Vec::new();
-    for (name, method, compressed, local) in listed {
-        if name != "xl/sharedStrings.xml" && Some(&name) != first.as_ref() {
-            continue;
-        }
-        if b.get(local..local.saturating_add(4)) != Some(b"PK\x03\x04") {
-            return Err(NOT.into());
-        }
-        let start = local + 30 + u16_at(local + 26).ok_or(NOT)? + u16_at(local + 28).ok_or(NOT)?;
-        let data = b.get(start..start.saturating_add(compressed)).ok_or(NOT)?;
-        let mut body = Vec::new();
-        match method {
-            // Stored, it is no bigger than the file: the check below still counts it.
-            0 => body.extend_from_slice(data),
-            8 => {
-                use std::io::Read;
-                flate2::read::DeflateDecoder::new(data)
-                    .take(left.saturating_add(1))
-                    .read_to_end(&mut body)
-                    .map_err(|e| format!("{NOT}: {e}"))?;
-            }
-            other => return Err(format!("{name} is compressed in a way this reader doesn't know ({other})")),
-        }
-        let size = body.len() as u64;
-        if size > left {
-            return Err(format!("its first sheet and its shared strings come to more than the {} MB a workbook is read to", budget >> 20));
-        }
-        left -= size;
-        out.push((name, body));
+    Some(listed)
+}
+
+/// Part `entry` of zip `b`, inflated to at most a byte past `most` (the caller says what more means); `Err(None)` where the zip
+/// is broken there.
+pub(crate) fn zip_inflate(b: &[u8], (name, method, compressed, local): &Listed, most: u64) -> Result<Vec<u8>, Option<String>> {
+    let u16_at = |at: usize| -> Option<usize> { Some(usize::from(u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]))) };
+    let (method, compressed, local) = (*method, *compressed, *local);
+    if b.get(local..local.saturating_add(4)) != Some(b"PK\x03\x04") {
+        return Err(None);
     }
-    Ok(out)
+    let start = local + 30 + u16_at(local + 26).ok_or(None)? + u16_at(local + 28).ok_or(None)?;
+    let data = b.get(start..start.saturating_add(compressed)).ok_or(None)?;
+    let mut body = Vec::new();
+    match method {
+        // Stored, it is no bigger than the file: the caller's check still counts it.
+        0 => body.extend_from_slice(data),
+        8 => {
+            use std::io::Read;
+            flate2::read::DeflateDecoder::new(data).take(most.saturating_add(1)).read_to_end(&mut body).map_err(|e| Some(e.to_string()))?;
+        }
+        other => return Err(Some(format!("{name} is compressed in a way this reader doesn't know ({other})"))),
+    }
+    Ok(body)
 }
 
 /// What a sheet may be called: no `[]:*?/\`, not empty, at most 31 characters.

@@ -40,6 +40,14 @@ struct Globals {
     // The view's Graphic Display Options: x 1 where it shows its edges, y a silhouette's width (px, 0 for none), z 1 where it
     // shows ambient shadows.
     display: vec4<f32>,
+    // The sun (Cast Shadows, core `SunMap`): xyz the way toward it (unit), w 1 where the view is lit by it.
+    sun: vec4<f32>,
+    // Its depth map's camera: its right (w: px a mm), up (w: its side, texels) and toward the sun (w: the bias, mm), and the
+    // point it aims at from the mesh's origin (w: 1 where there is a map).
+    sun_right: vec4<f32>,
+    sun_up: vec4<f32>,
+    sun_back: vec4<f32>,
+    sun_aim: vec4<f32>,
     // The section box from the mesh's origin: its least corner (w: 1 where there is one) and its greatest.
     cut_lo: vec4<f32>,
     cut_hi: vec4<f32>,
@@ -105,6 +113,8 @@ struct Seg {
 @group(0) @binding(4) var<storage, read> texels: array<u32>;
 // Each copy's triangles' plane numbers, from where its instance says.
 @group(0) @binding(5) var<storage, read> planes: array<u32>;
+// The sun's depth map, row by row: how near the sun the nearest opaque surface is at each texel.
+@group(0) @binding(6) var<storage, read> sun_map: array<f32>;
 
 @group(1) @binding(0) var scene_color: texture_2d<f32>;
 @group(1) @binding(1) var scene_ids: texture_2d<u32>;
@@ -113,8 +123,12 @@ struct Seg {
 @group(2) @binding(0) var clear_color: texture_2d<f32>;
 @group(2) @binding(1) var clear_ids: texture_2d<u32>;
 
-// Lit from over the viewer's left shoulder; a face turned away from the light keeps 62%.
+// Lit from over the viewer's left shoulder; a face turned away from the light keeps 62%. Under the sun, as the core's `sun_light`:
+// 55% where it doesn't reach, and the rest as the face turns to it.
 fn lit(n: vec3<f32>) -> f32 {
+    if g.sun.w > 0.5 {
+        return 0.55 + select(0.0, 0.45 * max(dot(n, g.sun.xyz), 0.0), g.sun.z > 0.0);
+    }
     let v = vec3<f32>(dot(n, g.right.xyz), dot(n, g.up.xyz), dot(n, g.back.xyz));
     return 0.62 + 0.38 * max(dot(v, normalize(vec3<f32>(-0.35, 0.55, 0.75))), 0.0);
 }
@@ -249,13 +263,33 @@ struct SceneTargets {
     @location(1) ids: vec2<u32>,
 }
 
-// A surface's colour, lit (0 to 255), untinted: the tint is the picture's (fs_post), so a selection changes no surface.
+// Whether the sun reaches `world` (from the mesh's origin), as the core's `SunMap::lit` asks its depth map.
+fn sun_reaches(world: vec3<f32>) -> bool {
+    if g.sun_aim.w < 0.5 {
+        return true;
+    }
+    let d = world - g.sun_aim.xyz;
+    let side = g.sun_up.w;
+    let x = side * 0.5 + dot(d, g.sun_right.xyz) * g.sun_right.w;
+    let y = side * 0.5 - dot(d, g.sun_up.xyz) * g.sun_right.w;
+    if x < 0.0 || y < 0.0 || x >= side || y >= side {
+        return true;
+    }
+    return sun_map[u32(y) * u32(side) + u32(x)] <= dot(d, g.sun_back.xyz) + g.sun_back.w;
+}
+
+// A surface's colour, lit (0 to 255), untinted: the tint is the picture's (fs_post), so a selection changes no surface. In the
+// sun's shadow, lit as a face it doesn't reach.
 fn shaded(in: SceneOut, front: bool) -> vec3<f32> {
     var c = in.base;
     if in.tex != 0u {
         c = skin_color(in.tex, in.world, in.face);
     }
-    return floor(c * select(in.light.y, in.light.x, front) + vec3<f32>(0.5));
+    var l = select(in.light.y, in.light.x, front);
+    if !sun_reaches(in.world) {
+        l = 0.55;
+    }
+    return floor(c * l + vec3<f32>(0.5));
 }
 
 fn scene_targets(in: SceneOut, front: bool) -> SceneTargets {
