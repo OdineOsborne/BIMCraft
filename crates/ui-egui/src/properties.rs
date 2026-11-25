@@ -159,6 +159,11 @@ fn rows(category: &str) -> &'static [Row] {
             ("Other", "offset", "Offset", Length),
             ("Other", "flip_facing", msg!("Flip Facing"), Flag),
             ("Other", "flip_hand", msg!("Flip Hand"), Flag),
+            (msg!("Splay"), "splay.left", msg!("Splay Left (°)"), Number),
+            ("Splay", "splay.right", msg!("Splay Right (°)"), Number),
+            ("Splay", "splay.head", msg!("Splay Head (°)"), Number),
+            ("Splay", "splay.sill", msg!("Splay Sill (°)"), Number),
+            ("Splay", "splay.reveal", msg!("Reveal Depth"), Length),
         ],
         "window" => &[
             ("Constraints", "level", "Level", LevelName),
@@ -167,6 +172,11 @@ fn rows(category: &str) -> &'static [Row] {
             ("Other", "host", "Host Wall", Link),
             ("Other", "offset", "Offset", Length),
             ("Other", "flip_facing", "Flip Facing", Flag),
+            ("Splay", "splay.left", "Splay Left (°)", Number),
+            ("Splay", "splay.right", "Splay Right (°)", Number),
+            ("Splay", "splay.head", "Splay Head (°)", Number),
+            ("Splay", "splay.sill", "Splay Sill (°)", Number),
+            ("Splay", "splay.reveal", "Reveal Depth", Length),
         ],
         "room" => &[
             ("Constraints", "level", "Level", Level),

@@ -1090,7 +1090,7 @@ msgstr "S'applique à toutes les vues; s'accroche à la grille principale ou à 
 
 #: crates/ui-egui/src/background_grid.rs:112
 #: crates/ui-egui/src/coordinates.rs:1273
-#: crates/ui-egui/src/display.rs:80
+#: crates/ui-egui/src/display.rs:82
 #: crates/ui-egui/src/editor/document.rs:1644
 #: crates/ui-egui/src/electrical.rs:500
 #: crates/ui-egui/src/graphics.rs:390
@@ -1904,7 +1904,7 @@ msgstr "Caméra: cliquer à l'endroit de son œil, puis sur ce qu'elle regarde: 
 #: crates/ui-egui/src/coordinates.rs:1358
 #: crates/ui-egui/src/cowork.rs:403
 #: crates/ui-egui/src/dimtypes.rs:319
-#: crates/ui-egui/src/display.rs:81
+#: crates/ui-egui/src/display.rs:83
 #: crates/ui-egui/src/editor/dimensions.rs:967
 #: crates/ui-egui/src/editor/dimensions.rs:1024
 #: crates/ui-egui/src/editor/document.rs:1643
@@ -8954,7 +8954,7 @@ msgstr "Nombre de pôles"
 #: crates/ui-egui/src/clouds.rs:96
 #: crates/ui-egui/src/coordinates.rs:1275
 #: crates/ui-egui/src/dimtypes.rs:318
-#: crates/ui-egui/src/display.rs:82
+#: crates/ui-egui/src/display.rs:84
 #: crates/ui-egui/src/editor/dimensions.rs:1025
 #: crates/ui-egui/src/editor/document.rs:1642
 #: crates/ui-egui/src/editor/types_dialog.rs:492
@@ -11389,7 +11389,11 @@ msgstr "Rétablir les valeurs par défaut"
 msgid "Restore Down"
 msgstr "Restaurer"
 
-#: crates/ui-egui/src/footer.rs:474
+#: crates/ui-egui/src/properties.rs:166
+msgid "Reveal Depth"
+msgstr ""
+
+#: crates/ui-egui/src/footer.rs:479
 msgid "Reveal Hidden Elements"
 msgstr "Afficher les éléments masqués"
 
@@ -12739,6 +12743,26 @@ msgstr ""
 
 #: crates/ui-egui/src/coordinates.rs:757
 msgid "Specify {}"
+msgstr ""
+
+#: crates/ui-egui/src/properties.rs:162
+msgid "Splay"
+msgstr ""
+
+#: crates/ui-egui/src/properties.rs:164
+msgid "Splay Head (°)"
+msgstr ""
+
+#: crates/ui-egui/src/properties.rs:162
+msgid "Splay Left (°)"
+msgstr ""
+
+#: crates/ui-egui/src/properties.rs:163
+msgid "Splay Right (°)"
+msgstr ""
+
+#: crates/ui-egui/src/properties.rs:165
+msgid "Splay Sill (°)"
 msgstr ""
 
 #: crates/core/src/draw.rs:112

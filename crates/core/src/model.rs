@@ -969,6 +969,53 @@ pub struct Opening {
     /// Its values of the project's parameters, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, serde_json::Value>,
+    /// How the hole it cuts in its wall opens out toward the room (Italian *strombatura*): none, a straight hole.
+    #[serde(default, skip_serializing_if = "Splay::is_none")]
+    pub splay: Splay,
+}
+
+/// The splay of a door's or a window's hole (Italian *strombatura*, *sguincio*): its jambs, head and sill turned out toward the
+/// room by an angle each, from `reveal` mm in from the wall's other face (the straight *mazzetta* the frame stands against) to the
+/// room's face. The room's side is the wall's interior, or with the opening's `flip_facing` its exterior; left and right are as
+/// seen from the room, looking out. All 0, the hole is the straight one of the opening's width and height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Splay {
+    /// The left jamb's angle out from square to the wall, degrees (0 to [`Splay::MAX_ANGLE`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left: f64,
+    /// The right jamb's, degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub right: f64,
+    /// The head's, up toward the room, degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub head: f64,
+    /// The sill's, down toward the room, degrees.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sill: f64,
+    /// How deep the straight part is, mm from the face away from the room: 0, the default, splays the whole thickness; the
+    /// wall's thickness or more leaves the hole straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub reveal: f64,
+}
+
+impl Splay {
+    /// The steepest a splay may turn, degrees: past it a jamb would run nearly along the wall.
+    pub const MAX_ANGLE: f64 = 60.0;
+
+    pub fn is_none(&self) -> bool {
+        *self == Splay::default()
+    }
+
+    /// Whether it turns anything at all.
+    pub fn turns(&self) -> bool {
+        [self.left, self.right, self.head, self.sill].iter().any(|a| *a > 0.0)
+    }
+
+    /// How far each side moves out per millimetre into the splay: (left, right, head, sill).
+    pub fn rates(&self) -> [f64; 4] {
+        [self.left, self.right, self.head, self.sill].map(|a| a.clamp(0.0, Splay::MAX_ANGLE).to_radians().tan())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3436,6 +3483,22 @@ impl Model {
             .sum()
     }
 
+    /// How much of wall `wall` its doors and windows take, mm³ ([`Model::opening_cut_volume`]): what its net volume leaves
+    /// out, a splayed hole's widening with it. With a walls index, only its own openings are looked at.
+    pub(crate) fn opening_volume(&self, wall: impl Key, index: Option<&crate::walls::Index>) -> f64 {
+        let Some(id) = self.elements.id(wall) else { return 0.0 };
+        let cut = |e: &Element| self.opening_cut_volume(e);
+        match index {
+            Some(ix) => ix.openings(self.guid(id)).iter().filter_map(|k| self.elements.get(*k)).filter_map(cut).sum(),
+            None => self
+                .elements
+                .values()
+                .filter(|e| matches!(e, Element::Door(o) | Element::Window(o) if self.same(o.host, id)))
+                .filter_map(cut)
+                .sum(),
+        }
+    }
+
     /// What this project's money is: the currency of the first price list, by name, that says one, and EUR where
     /// none does. A project prices in one currency; a list of another is the user's to keep apart.
     pub fn currency(&self) -> &str {
@@ -5515,7 +5578,117 @@ impl Model {
     /// The voids a door's or window's family cuts its wall with ([`crate::family::Family::host_voids`]), in the family's own
     /// axes turned out with the opening's flips as [`Model::opening_local`]'s solids are; none for one that isn't of a family,
     /// has none, or doesn't build, whose wall the rectangle of its width and height cuts.
+    ///
+    /// A splayed opening ([`Splay`]) adds the void of its splayed hole ([`Model::splay_void_local`]), which cuts the wall in
+    /// place of the rectangle as a family's voids do.
     pub fn opening_voids_local(&self, e: &Element) -> Vec<Vec<[crate::view3d::P3; 3]>> {
+        let mut out = self.family_voids_local(e);
+        out.extend(self.splay_void_local(e));
+        out
+    }
+
+    /// The splayed hole of a door or a window whose [`Splay`] turns, as one closed solid in the axes of
+    /// [`Model::opening_voids_local`] (x along the wall from the opening's middle, y across it from the wall's centre line, the
+    /// exterior +y, z up from the sill), its triangles turned out: the rectangle of its width and height from past the face
+    /// away from the room to `reveal` in, then each side moving out at its angle to past the room's face. None for one that
+    /// turns nothing or whose reveal is as deep as the wall.
+    pub fn splay_void_local(&self, e: &Element) -> Option<Vec<[crate::view3d::P3; 3]>> {
+        let (Element::Door(o) | Element::Window(o)) = e else { return None };
+        if !o.splay.turns() {
+            return None;
+        }
+        let w = self.wall(o.host)?;
+        let t = self.opening_type(e)?;
+        let thick = self.thickness(w);
+        let reveal = o.splay.reveal.max(0.0);
+        if !(thick > 0.0 && reveal < thick && t.width > 0.0 && t.height > 0.0) {
+            return None;
+        }
+        let [left, right, head, sill] = o.splay.rates();
+        // Past both faces so it cuts cleanly; through a curved wall, past its bow at the room's width too.
+        let widest = t.width + (thick - reveal + 10.0) * (left + right);
+        let bow = walls::Axis::of(w).radius().map_or(0.0, |r| {
+            let inner = r - thick / 2.0 - walls::centre(self, w).abs();
+            if inner > widest / 2.0 { inner - (inner * inner - widest * widest / 4.0).sqrt() } else { widest }
+        });
+        let past = 10.0 + bow;
+        // Down the y axis from the face away from the room (+y) into the room (-y): each station's depth into the splay.
+        let start = thick / 2.0 - reveal;
+        let stations = [thick / 2.0 + past, start, -thick / 2.0 - past];
+        let ring = |y: f64| {
+            let d = (start - y).max(0.0);
+            let (x0, x1) = (-t.width / 2.0 - d * left, t.width / 2.0 + d * right);
+            let (z0, z1) = (-d * sill, t.height + d * head);
+            [[x0, y, z0], [x1, y, z0], [x1, y, z1], [x0, y, z1]]
+        };
+        let rings: Vec<[[f64; 3]; 4]> = stations.iter().map(|y| ring(*y)).collect();
+        let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
+        let quad = |tris: &mut Vec<[[f64; 3]; 3]>, a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| {
+            tris.push([a, b, c]);
+            tris.push([a, c, d]);
+        };
+        // The end away from the room faces +y, the room's end -y; the sides between each pair of stations.
+        let (first, last) = (rings[0], rings[2]);
+        quad(&mut tris, first[0], first[3], first[2], first[1]);
+        quad(&mut tris, last[0], last[1], last[2], last[3]);
+        for pair in rings.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            for k in 0..4 {
+                let n = (k + 1) % 4;
+                quad(&mut tris, a[k], a[n], b[n], b[k]);
+            }
+        }
+        // Turned out: the way that holds a positive volume.
+        let held: f64 = tris
+            .iter()
+            .map(|[a, b, c]| a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]))
+            .sum();
+        if held < 0.0 {
+            for t in &mut tris {
+                t.swap(1, 2);
+            }
+        }
+        // The room on the wall's other side: turned half round, so its left and right stay as seen from the room.
+        if o.flip_facing {
+            for t in &mut tris {
+                for p in t.iter_mut() {
+                    *p = [-p[0] + 0.0, -p[1] + 0.0, p[2]];
+                }
+            }
+        }
+        Some(tris)
+    }
+
+    /// How much of its wall the hole of door or window `e` takes, mm³: the rectangle of its width and height through the wall's
+    /// thickness, and a splayed one's ([`Splay`]) widening toward the room, inside the wall's base and top (its own height,
+    /// unattached). None for one whose size is unknown.
+    pub fn opening_cut_volume(&self, e: &Element) -> Option<f64> {
+        let (Element::Door(o) | Element::Window(o)) = e else { return None };
+        let w = self.wall(o.host)?;
+        let t = self.opening_type(e)?;
+        let thick = self.thickness(w);
+        if !o.splay.turns() {
+            return Some(t.width * t.height * thick);
+        }
+        let [left, right, head, sill] = o.splay.rates();
+        let reveal = o.splay.reveal.clamp(0.0, thick);
+        let (lo, hi) = (-o.sill, self.top_z(w) - self.own_base(w) - o.sill);
+        let area = |d: f64| {
+            let wide = t.width + d * (left + right);
+            let (z0, z1) = ((-d * sill).max(lo), (t.height + d * head).min(hi));
+            wide * (z1 - z0).max(0.0)
+        };
+        // The straight part, then the splay by the midpoint rule: its section is a quadratic in the depth but where the wall's
+        // base or top clips it.
+        let length = thick - reveal;
+        let steps = 256;
+        let splayed: f64 =
+            (0..steps).map(|i| area((f64::from(i) + 0.5) * length / f64::from(steps))).sum::<f64>() * length / f64::from(steps);
+        Some(area(0.0) * reveal + splayed)
+    }
+
+    /// A family's voids, as [`Model::opening_voids_local`] gives them.
+    fn family_voids_local(&self, e: &Element) -> Vec<Vec<[crate::view3d::P3; 3]>> {
         let (Element::Door(o) | Element::Window(o)) = e else { return Vec::new() };
         let Some(f) = o.family.as_ref().and_then(|n| self.families.get(n)) else { return Vec::new() };
         if !f.category.hosted() || !f.forms.iter().any(|x| x.void) {
@@ -8420,6 +8593,20 @@ impl Model {
                 coord(&format!("{who} offset"), o.offset)?;
                 coord(&format!("{who} sill"), o.sill)?;
                 text(&who, "mark", &o.mark)?;
+                for (side, angle) in [("left", o.splay.left), ("right", o.splay.right), ("head", o.splay.head), ("sill", o.splay.sill)] {
+                    if !(angle.is_finite() && (0.0..=Splay::MAX_ANGLE).contains(&angle)) {
+                        return Err(format!(
+                            "{who}: its {side} splay is {angle}°; give an angle from 0 (straight) to {}°",
+                            Splay::MAX_ANGLE
+                        ));
+                    }
+                }
+                if !(o.splay.reveal.is_finite() && (0.0..=MAX_COORD).contains(&o.splay.reveal)) {
+                    return Err(format!(
+                        "{who}: its splay's reveal is {} mm; give how deep its straight part is, 0 or more",
+                        o.splay.reveal
+                    ));
+                }
                 let (a, b) = (o.offset - t.width / 2.0, o.offset + t.width / 2.0);
                 let length = crate::walls::Axis::of(w).length();
                 if a < -TOL || b > length + TOL {
@@ -10070,6 +10257,7 @@ mod tests {
             mark: String::new(),
             flip_facing: false,
             flip_hand: false,
+            splay: Default::default(),
         })
     }
 

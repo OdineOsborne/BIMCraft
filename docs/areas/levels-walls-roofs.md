@@ -332,7 +332,33 @@ opening whose size is not known — a family that does not build — takes nothi
 picture either, and the net never goes below zero.
 
 The same two as a volume, which is how masonry is billed: `volume_m3` is the gross area through the wall's thickness
-and `net_volume_m3` the net one, the fields `Volume` and `Net Volume`.
+and `net_volume_m3` that less what its holes take of it (`Model::opening_volume`): each opening's width by its height
+through the thickness, and a splayed one's widening toward the room too (below). The net area stays the openings' own
+width by height, measured where the frame stands, whatever their splay: the fields `Volume` and `Net Volume`.
+
+## A splayed opening (strombatura)
+
+A door's or a window's hole may open out toward the room, as Italian walls are built (the *strombatura* or *sguincio*,
+and the straight *mazzetta* by the other face that the frame stands against): `Opening::splay`, a `model::Splay` of
+four angles, `left`, `right`, `head` and `sill` (degrees from square to the wall, 0 to `Splay::MAX_ANGLE`, 60, all 0 by
+default, a straight hole), and `reveal`, how deep the straight part is, mm from the face away from the room (0 by default:
+the whole thickness splays; the wall's thickness or more leaves it straight). It is an instance parameter, given to `door`
+and `window` as `splay: {left?, right?, head?, sill?, reveal?}` and changed by `modify` (`{"splay": {"head": 15}}` merges
+into what it has), checked in `Model::check`. The room's side is the wall's interior (to the right of its line, start to
+end), or with the opening's `flip_facing` its exterior; left and right are as seen from the room looking out, and so they
+don't swap with `flip_hand`, which is the leaf's. The default reveal of 0 is the one that needs nothing of the family:
+where its frame stands is the family's to say, so the user gives the mazzetta's depth.
+
+A splayed opening cuts its wall with a void, as a family whose voids cut the wall does (`Model::splay_void_local`, which
+`Model::opening_voids_local` adds to the family's): one closed solid, three rectangles lofted across the wall, the
+opening's own from 10 mm past the face away from the room to `reveal` in, and from there each side moving out at its angle
+to 10 mm past the room's face (past a curved wall's bow too). So everything that cuts a wall by voids follows it: the plan
+cuts the void at its cut plane (`render::wall_voids`, its edges across the wall the jambs, drawn slanting), the 3D view's
+solids (`view3d::wall_solids`, both painters) and sections are the wall's prisms less it, and IFC writes it as the
+`IfcOpeningElement`'s tessellated face set (twelve points) in place of the extruded box. Its volume in the wall
+(`Model::opening_cut_volume`: the rectangle through the reveal, then the splay's section, a quadratic in the depth, clipped
+to the wall's base and top) is what the net volume and IFC's `NetVolume` take off. Tests: `splay_tests.rs` (the plan's
+pixels each side of the jamb, the 3D wall's volume against the prismatoid's, a section's pixels, the IFC solid's points).
 
 A schedule asks every wall for that area, so it must not look through the project once per wall: it builds a
 `walls::Index` first, as the plan and the 3D view do, and reads each wall's openings from it

@@ -868,11 +868,15 @@ other_files(
         "door",
         ui_msg!("Door"),
         &["DR"],
-        "{at: [x,y] | wall: id, offset?, type?, family?, level?, mark?, flip_facing?, flip_hand?} in the wall under `at`, \
+        "{at: [x,y] | wall: id, offset?, type?, family?, level?, mark?, flip_facing?, flip_hand?, splay?} in the wall under `at`, \
          or in `wall` centred `offset` mm from its start; without `level`, prefer the lowest level at or above elevation 0 \
          whose plan cuts a wall there, then the highest below 0; with `family`, a door family's `type` (its first by default), \
          which sizes the opening and draws the door; an explicit `level` different from the wall's places it at that \
-         level's elevation, otherwise at the wall's base; it may rise past a low wall's top, as Revit lets it",
+         level's elevation, otherwise at the wall's base; it may rise past a low wall's top, as Revit lets it. `splay`: \
+         {left?, right?, head?, sill?: degrees 0 to 60, reveal?: mm} its hole opening out toward the room (strombatura), each \
+         jamb (left and right as seen from the room), its head and its sill at its angle, from `reveal` mm in from the face \
+         away from the room (0: the whole thickness splays); the room is the wall's interior side, or with `flip_facing` \
+         its exterior",
         door,
     )
     .menu("Architecture > Door"),
@@ -880,7 +884,7 @@ other_files(
         "window",
         "Window",
         &["WN"],
-        "{at: [x,y] | wall: id, offset?, sill?, type?, family?, level?, mark?, flip_facing?} like door; `sill` defaults to the \
+        "{at: [x,y] | wall: id, offset?, sill?, type?, family?, level?, mark?, flip_facing?, splay?} like door; `sill` defaults to the \
          type's (a family's `Sill Height`) and must be under the wall's top, while its head may rise past the top, as Revit \
          lets it (the wall is notched up to its top)",
         window,
@@ -4050,10 +4054,12 @@ pub(crate) fn element_json_full(m: &Model, id: Id, rooms: &crate::rooms::Rooms, 
             };
             let net = (gross - openings).max(0.0);
             extra.insert("net_area_m2".into(), json!(m2(net)));
-            // And the same as a volume, which is how masonry is billed: the wall's own thickness through both.
+            // And the same as a volume, which is how masonry is billed: the wall's own thickness through both, less what the
+            // holes take of it (a splayed one's widening toward the room too).
             let thickness = m.thickness(w);
             extra.insert("volume_m3".into(), json!(m3(gross * thickness)));
-            extra.insert("net_volume_m3".into(), json!(m3(net * thickness)));
+            let held = (gross * thickness - m.opening_volume(id, index)).max(0.0);
+            extra.insert("net_volume_m3".into(), json!(m3(held)));
             if let Some(r) = axis.radius() {
                 extra.insert("radius".into(), json!(hundredth(r)));
             }
@@ -7365,6 +7371,7 @@ fn trace_walls(s: &mut Session, p: &Value) -> R {
             flip_facing: false,
             flip_hand: false,
             params: BTreeMap::new(),
+            splay: Default::default(),
         };
         holes_made.push(m.insert(match h.window {
             true => Element::Window(o),
@@ -14021,8 +14028,19 @@ fn build_opening(m: &Model, p: &Value, is_door: bool) -> Result<Opening, String>
         mark,
         flip_facing: flag(c, p, "flip_facing")?,
         flip_hand: flag(c, p, "flip_hand")?,
+        splay: splay_param(c, p)?,
     };
     Ok(o)
+}
+
+/// An opening's `splay` ([`crate::model::Splay`]): `{left?, right?, head?, sill?, reveal?}`, none for a straight hole. Its
+/// ranges are `Model::check`'s.
+fn splay_param(c: &str, p: &Value) -> Result<crate::model::Splay, String> {
+    match p.get("splay") {
+        None | Some(Value::Null) => Ok(crate::model::Splay::default()),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|e| bad(c, format!("`splay` is {{left?, right?, head?, sill?: degrees, reveal?: mm}}: {e}"))),
+    }
 }
 
 fn floor(s: &mut Session, p: &Value) -> R {

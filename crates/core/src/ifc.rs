@@ -1156,31 +1156,48 @@ fn member_quantities(
     ]
 }
 
+/// A door or window in a wall, for what the wall measures less it: its width, height and sill, and of a splayed one the volume
+/// its whole hole takes of the wall (mm³; 0 for a straight one).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Hole {
+    pub width: f64,
+    pub height: f64,
+    pub sill: f64,
+    pub splayed: f64,
+}
+
 /// What a wall measures, for its `Qto_WallBaseQuantities`: its length along its axis, its thickness and height, its side
-/// (length by height, m²) and that less the doors and windows in it (`holes`, as (width, height, sill), each cut to the
+/// (length by height, m²) and that less the doors and windows in it (`holes`, each cut to the
 /// wall's height), and both through its thickness (m³), its joins aside. An attached wall has no single height; its
 /// volumes follow its clipped prisms, its side areas those volumes over its thickness.
-fn wall_quantities(m: &Model, id: Id, wl: &crate::model::Wall, holes: &[(f64, f64, f64)]) -> Vec<(&'static str, &'static str, f64)> {
+fn wall_quantities(m: &Model, id: Id, wl: &crate::model::Wall, holes: &[Hole]) -> Vec<(&'static str, &'static str, f64)> {
     let (length, width) = (Axis::of(wl).length(), m.thickness(wl));
     let mut values = vec![("Length", "LENGTH", length), ("Width", "LENGTH", width)];
     if wl.attach_top.is_none() && wl.attach_base.is_none() {
         let height = m.top_z(wl) - m.base_z(wl);
         let gross = length * height;
-        let cut: f64 = holes.iter().map(|&(wd, h, sill)| wd.min(length) * h.min(height - sill).max(0.0)).sum();
+        let side = |h: &Hole| h.width.min(length) * h.height.min(height - h.sill).max(0.0);
+        let cut: f64 = holes.iter().map(side).sum();
         let net = (gross - cut).max(0.0);
+        // A splayed hole's widening toward the room, past its rectangle through the thickness.
+        let widening: f64 = holes.iter().filter(|h| h.splayed > 0.0).map(|h| (h.splayed - side(h) * width).max(0.0)).sum();
         values.extend([
             ("Height", "LENGTH", height),
             ("GrossSideArea", "AREA", gross / 1e6),
             ("NetSideArea", "AREA", net / 1e6),
             ("GrossVolume", "VOLUME", gross * width / 1e9),
-            ("NetVolume", "VOLUME", net * width / 1e9),
+            ("NetVolume", "VOLUME", (net * width - widening).max(0.0) / 1e9),
         ]);
     } else {
         let volume = |openings| walls::prisms(m, id, openings).iter().map(|p| prism_volume(&p.ring, &p.bottom, &p.top)).sum::<f64>();
-        let (gross, net) = (volume(false), volume(true));
+        // A splayed hole cuts no rectangle from the prisms: its void, which they don't know, is taken off whole, and its
+        // rectangle off the side.
+        let (gross, held) = (volume(false), volume(true));
+        let net = (held - holes.iter().map(|h| h.splayed).sum::<f64>()).max(0.0);
         // Of a type the project doesn't have, it is 0 thick: no side is known from its volume.
         if width > 0.0 {
-            values.extend([("GrossSideArea", "AREA", gross / width / 1e6), ("NetSideArea", "AREA", net / width / 1e6)]);
+            let side = (held / width - holes.iter().filter(|h| h.splayed > 0.0).map(|h| h.width * h.height).sum::<f64>()).max(0.0);
+            values.extend([("GrossSideArea", "AREA", gross / width / 1e6), ("NetSideArea", "AREA", side / 1e6)]);
         }
         values.extend([("GrossVolume", "VOLUME", gross / 1e9), ("NetVolume", "VOLUME", net / 1e9)]);
     }
@@ -1526,13 +1543,15 @@ pub(crate) fn export_with(m: &Model, reference_rooms: bool, at: Origin, schema: 
     let mut systems: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
     // The boards on each distribution system, by its name, for the IfcDistributionSystem they are assigned to.
     let mut distribution: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
-    // The doors and windows in each wall as (width, height, sill), for what its sides measure less them.
-    let mut holes: BTreeMap<Id, Vec<(f64, f64, f64)>> = BTreeMap::new();
+    // The doors and windows in each wall, for what its sides measure less them.
+    let mut holes: BTreeMap<Id, Vec<Hole>> = BTreeMap::new();
     for e in m.elements.values() {
         if let Element::Door(o) | Element::Window(o) = e
             && let (Some(t), Some(host)) = (m.opening_type(e), m.elements.id(o.host))
         {
-            holes.entry(host).or_default().push((t.width, t.height, o.sill));
+            // A splayed hole takes more of the wall than its rectangle: all of it, where its void cuts the wall instead.
+            let splayed = if o.splay.turns() && m.splay_void_local(e).is_some() { m.opening_cut_volume(e).unwrap_or(0.0) } else { 0.0 };
+            holes.entry(host).or_default().push(Hole { width: t.width, height: t.height, sill: o.sill, splayed });
         }
     }
     for (&id, e) in &m.elements {

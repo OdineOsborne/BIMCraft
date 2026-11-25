@@ -4469,9 +4469,9 @@ fn opening(d: &mut Drawing, m: &Model, e: &Element, o: &Opening, w: &Wall, cut: 
     if !shown {
         d.own(None);
     }
-    // Of a family whose voids cut the wall: where the cut plane passes through them, inside the wall's faces (a void deeper
-    // than the wall clears no more than the wall), its edges across the wall the jambs.
-    let voids = if o.family.is_some() { m.opening_voids(e) } else { Vec::new() };
+    // Of a family whose voids cut the wall, or a splayed hole: where the cut plane passes through them, inside the wall's faces
+    // (a void deeper than the wall clears no more than the wall), its edges across the wall the jambs.
+    let voids = m.opening_voids(e);
     if voids.is_empty() {
         d.fill(&[gap], PAPER);
         for s in [s0, s1] {

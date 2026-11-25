@@ -257,6 +257,7 @@ pub(crate) fn import(cx: &mut Import, f: &Facts, g: &Gathered) {
             flip_facing: false,
             flip_hand: false,
             params: Default::default(),
+            splay: Default::default(),
         };
         if p.clamped {
             cx.note("opening", p.id, "its box overruns its wall, and it comes in as far as the wall goes");
