@@ -28,13 +28,16 @@ fn the_sun_panel_casts_shadows_and_plays_the_day_then_sets_the_moment_it_reached
         assert_eq!(h.state().session.history().last(), Some(&"Sun Settings"));
         // Play only looks: the project keeps its noon while the picture runs on into the afternoon.
         let steps = h.state().session.history().len();
-        pick(&mut h, Role::Button, "Play");
+        // While it plays the window repaints every frame: frames are stepped, not run till still.
+        h.get_by_role_and_label(Role::Button, "Play").click();
         h.run_steps(30);
         assert!(h.state().sun.playing && h.state().sun.preview.is_some(), "rev {rev}");
         assert_eq!(h.state().session.model.sun.time, "12:00");
         assert_eq!(h.state().session.history().len(), steps, "playing is no step");
         // Pause sets where it got to.
-        pick(&mut h, Role::Button, "Pause");
+        h.get_by_role_and_label(Role::Button, "Pause").click();
+        h.run_steps(2);
+        h.run();
         assert!(!h.state().sun.playing && h.state().sun.preview.is_none());
         let now = h.state().session.model.sun.time.clone();
         assert!(now.as_str() > "12:00", "rev {rev}: {now}");

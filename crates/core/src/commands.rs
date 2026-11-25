@@ -2997,6 +2997,39 @@ other_files(
         graphic_display_options,
     ),
     other_files(
+        "solar_exposure",
+        ui_msg!("Solar Exposure"),
+        "{roofs?: [id, …], cell?: mm, albedo?, pvgis?: path, monthly?: [12 × kWh/m²], grid?: true} how much sun each roof face (each \
+         piece's top: a pitched roof's slopes, a flat roof) takes over a year, kWh/m², sampled every `cell` mm (500) on its \
+         plane: each hour of the twelve months' average days (Klein's) the sun where `sun_settings` places the project, the \
+         clear sky's beam (Meinel's air-mass model) where the model itself casts no shadow (walls, chimneys, a higher roof), \
+         its diffuse share and the ground's (`albedo`, 0.2). Without `pvgis` (a monthly radiation file downloaded by hand from \
+         PVGIS, its H(h)_m column) or `monthly` (the twelve months' horizontal irradiation) it is the clear sky's, the most the \
+         place's sun gives (`sky` says so): with one, each month scaled to it. Returns each face's `tilt`, `azimuth` (true, \
+         from north clockwise), `area_m2`, `kwh_m2_year`, `share_of_best` (of the `best` plane there, facing the equator at the \
+         best tilt, unshaded), `monthly_kwh_m2`, and with `grid` each cell's [x, y, z, kWh/m²], for a map",
+        solar_exposure,
+        Files::Conditional,
+    ),
+    edit_files(
+        "solar_panels",
+        ui_msg!("Solar Panels"),
+        &[],
+        "{roof, face?, count?, target_kwp?, target_kwh?, threshold?, margin?, ridge?, gap?, tilt?, azimuth?, wp?, width?, \
+         length?, efficiency?, pr?, cell?, albedo?, pvgis?, monthly?, dry_run?} lays solar panels (the Solar Panel family's \
+         components: `wp` W peak, 430; `width` 1134 by `length` 1722 mm; `efficiency` 0.22) on roof `roof`'s face `face` (the \
+         one that takes most sun by default; `solar_exposure` numbers them). On a sloped face they lie on it in its plane, \
+         `margin` mm (300) from its edges and `ridge` (500) from its top, `gap` (20) apart; on a flat one (3° or less) in rows \
+         tilted `tilt` degrees (the latitude less 10) facing true `azimuth` (the equator), each on a reference plane, rows \
+         spaced so that at noon on the winter solstice one doesn't shade the next (gap L·sin β / tan h, h = 90° − latitude − \
+         23.44°). Where the panels go best first: all that fit, or `count`, or as many as reach `target_kwp` or `target_kwh` a \
+         year; a place under `threshold` kWh/m² a year is left out. Each panel's `Yearly Energy` is its exposure × its area × \
+         its efficiency × `pr`, the performance ratio (0.80, an assumption: inverter, wiring, heat and dirt). Returns `panels`, \
+         `kwp`, `kwh_year`, the assumptions and, unless `dry_run`, the `ids` made and the `Solar Panels` schedule",
+        solar_panels,
+        Files::Conditional,
+    ),
+    other_files(
         "kml_export",
         ui_msg!("Export to Google Earth"),
         "{path, level?, latitude?, longitude?} the ground floor's plan (or `level`'s) for Google Earth, to place the building \
@@ -9139,6 +9172,263 @@ fn graphic_display_options(s: &mut Session, p: &Value) -> R {
     }
     Ok(json!({"view": view, "edges": now.edges, "silhouette": now.silhouette, "ambient_shadows": now.ambient_shadows,
         "sun_shadows": now.sun_shadows}))
+}
+
+/// A study's sky: PVGIS's months from `pvgis` (a file) or `monthly` (twelve numbers), or none for the clear sky.
+fn pvgis_param(c: &str, p: &Value) -> Result<Option<[f64; 12]>, String> {
+    match (string(c, p, "pvgis")?, p.get("monthly").filter(|v| !v.is_null())) {
+        (Some(_), Some(_)) => Err(bad(c, "give `pvgis` or `monthly`, not both")),
+        (Some(path), None) => {
+            let size = std::fs::metadata(&path).map_err(|e| bad(c, format!("{path}: {e}")))?.len();
+            if size > 16 << 20 {
+                return Err(bad(c, format!("{path} is more than 16 MB: no PVGIS monthly file is")));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| bad(c, format!("{path}: {e}")))?;
+            crate::solar::read_pvgis(&text).map(Some).map_err(|e| bad(c, format!("{path}: {e}")))
+        }
+        (None, Some(Value::Array(v))) if v.len() == 12 => {
+            let mut out = [0.0; 12];
+            for (k, x) in v.iter().enumerate() {
+                out[k] = x
+                    .as_f64()
+                    .filter(|x| x.is_finite() && (0.0..=400.0).contains(x))
+                    .ok_or_else(|| bad(c, format!("`monthly` is the twelve months' horizontal irradiation, kWh/m², 0 to 400: not {x}")))?;
+            }
+            Ok(Some(out))
+        }
+        (None, Some(v)) => Err(bad(c, format!("`monthly` is twelve numbers, kWh/m², not {v}"))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// A number `key` of `p` in `lo..=hi`, `or` where it is left out.
+fn ranged(c: &str, p: &Value, key: &str, or: f64, lo: f64, hi: f64) -> Result<f64, String> {
+    match num(c, p, key)? {
+        Some(x) if (lo..=hi).contains(&x) => Ok(x),
+        Some(x) => Err(bad(c, format!("`{key}` is {lo} to {hi}, not {x}"))),
+        None => Ok(or),
+    }
+}
+
+fn solar_exposure(s: &mut Session, p: &Value) -> R {
+    let c = "solar_exposure";
+    only(c, p, &["roofs", "cell", "albedo", "pvgis", "monthly", "grid"])?;
+    let m = &s.model;
+    let roofs: Option<Vec<Id>> = match p.get("roofs") {
+        v if absent(v) => None,
+        Some(Value::Array(ids)) if ids.len() <= 10_000 => {
+            let mut out = Vec::new();
+            for v in ids {
+                let g: Guid = serde_json::from_value(v.clone()).map_err(|_| bad(c, format!("`roofs`: `{v}` isn't an element")))?;
+                let id = m.elements.id(g).filter(|id| matches!(m.elements.get(*id), Some(Element::Roof(_))));
+                out.push(id.ok_or_else(|| bad(c, format!("`roofs`: {v} is no roof")))?);
+            }
+            Some(out)
+        }
+        Some(v) => return Err(bad(c, format!("`roofs` is a list of roofs, not {v}"))),
+        None => None,
+    };
+    let cell = ranged(c, p, "cell", 500.0, 50.0, 10_000.0)?;
+    let albedo = ranged(c, p, "albedo", 0.2, 0.0, 1.0)?;
+    let pvgis = pvgis_param(c, p)?;
+    let grid = match p.get("grid") {
+        v if absent(v) => true,
+        _ => flag(c, p, "grid")?,
+    };
+    let faces = crate::solar::faces(m, roofs.as_deref());
+    if faces.is_empty() {
+        return Err(bad(c, "the project has no roof to study"));
+    }
+    let study = crate::solar::study(m, faces, cell, albedo, pvgis).map_err(|e| bad(c, e))?;
+    Ok(crate::solar::json_of(m, &study, grid))
+}
+
+/// A panel's place: its middle, for a flat roof's row its lower edge and the way up the row, and the sun it takes (kWh/m²).
+type PanelSlot = (crate::view3d::P3, Option<([crate::view3d::P3; 2], crate::view3d::P3)>, f64);
+
+fn solar_panels(s: &mut Session, p: &Value) -> R {
+    use crate::solar::{EFFICIENCY, FLAT, PEAK, YEARLY};
+    let c = "solar_panels";
+    only(
+        c,
+        p,
+        &[
+            "roof",
+            "face",
+            "count",
+            "target_kwp",
+            "target_kwh",
+            "threshold",
+            "margin",
+            "ridge",
+            "gap",
+            "tilt",
+            "azimuth",
+            "wp",
+            "width",
+            "length",
+            "efficiency",
+            "pr",
+            "cell",
+            "albedo",
+            "pvgis",
+            "monthly",
+            "dry_run",
+        ],
+    )?;
+    let m = &s.model;
+    let given = id_opt(c, p, "roof")?.ok_or_else(|| bad(c, "`roof` is required: the roof the panels go on"))?;
+    let roof = m.elements.id(given).filter(|id| matches!(m.elements.get(*id), Some(Element::Roof(_))));
+    let roof = roof.ok_or_else(|| bad(c, format!("{} is no roof", p["roof"])))?;
+    let (wp, width, length) = (
+        ranged(c, p, "wp", 430.0, 1.0, 2000.0)?,
+        ranged(c, p, "width", 1134.0, 100.0, 5000.0)?,
+        ranged(c, p, "length", 1722.0, 100.0, 5000.0)?,
+    );
+    let (efficiency, pr) = (ranged(c, p, "efficiency", 0.22, 0.01, 0.5)?, ranged(c, p, "pr", 0.8, 0.1, 1.0)?);
+    let (margin, ridge, gap) = (
+        ranged(c, p, "margin", 300.0, 0.0, 10_000.0)?,
+        ranged(c, p, "ridge", 500.0, 0.0, 10_000.0)?,
+        ranged(c, p, "gap", 20.0, 0.0, 5_000.0)?,
+    );
+    let threshold = ranged(c, p, "threshold", 0.0, 0.0, 5_000.0)?;
+    let (cell, albedo) = (ranged(c, p, "cell", 500.0, 50.0, 10_000.0)?, ranged(c, p, "albedo", 0.2, 0.0, 1.0)?);
+    let pvgis = pvgis_param(c, p)?;
+    let dry = flag(c, p, "dry_run")?;
+    let study = crate::solar::study(m, crate::solar::faces_of(m, roof), cell, albedo, pvgis).map_err(|e| bad(c, e))?;
+    let face = match num(c, p, "face")? {
+        Some(k) => study.faces.iter().find(|e| e.face.index as f64 == k).ok_or_else(|| bad(c, format!("roof {roof} has no face {k}")))?,
+        None => study.faces.iter().max_by(|a, b| a.mean.total_cmp(&b.mean)).ok_or_else(|| bad(c, format!("roof {roof} has no face")))?,
+    };
+    let north = crate::sun::true_north(m);
+    let area = width * length / 1e6;
+    let flat = face.face.tilt() <= FLAT;
+    let lat = study.latitude;
+    // Each slot: its middle, the plane it lies in (for a flat roof's row, its lower edge and the way up it), and its exposure.
+    let mut slots: Vec<PanelSlot> = Vec::new();
+    let mut rows = Value::Null;
+    if flat {
+        let tilt = ranged(c, p, "tilt", (lat.abs() - 10.0).clamp(0.0, 60.0), 0.0, 80.0)?;
+        let azimuth = ranged(c, p, "azimuth", if lat >= 0.0 { 180.0 } else { 0.0 }, 0.0, 360.0)?;
+        let a = (azimuth + north).to_radians();
+        let facing = P2(a.sin(), a.cos());
+        let (row_gap, pitch) = crate::solar::row_spacing(length, tilt, lat)
+            .ok_or_else(|| bad(c, format!("at latitude {lat:.1} the winter sun never clears a row: panels in rows are no good there")))?;
+        let found = crate::solar::slots_flat(face, (width, length, gap), tilt, facing, pitch, margin);
+        let n = crate::solar::normal_of(tilt, azimuth, north);
+        let up = {
+            let (b, h) = (tilt.to_radians(), [-facing.0, -facing.1, 0.0]);
+            [h[0] * b.cos(), h[1] * b.cos(), b.sin()]
+        };
+        let kwh = crate::solar::exposure_at(m, &found.iter().map(|(sl, _)| (sl.centre, n)).collect::<Vec<_>>(), albedo, pvgis)
+            .map_err(|e| bad(c, e))?;
+        slots.extend(found.into_iter().zip(kwh).map(|((sl, lower), k)| (sl.centre, Some((lower, up)), k)));
+        rows = json!({"tilt": tilt, "azimuth": azimuth, "gap": (row_gap * 10.0).round() / 10.0, "pitch": (pitch * 10.0).round() / 10.0,
+            "note": "rows spaced for no shade at noon on the winter solstice; the rule leaves out the rows' ends and the hours either side of noon, which lose a few percent"});
+    } else {
+        let found = crate::solar::slots_sloped(face, (width, length, gap), margin, ridge);
+        slots.extend(found.into_iter().map(|sl| (sl.centre, None, sl.kwh_m2)));
+    }
+    let fitted = slots.len();
+    slots.retain(|s| s.2 >= threshold);
+    slots.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let energy = |k: f64| k * area * efficiency * pr;
+    let wanted = match (num(c, p, "count")?, num(c, p, "target_kwp")?, num(c, p, "target_kwh")?) {
+        (Some(n), None, None) if n >= 1.0 && n.fract() == 0.0 && n <= 100_000.0 => n as usize,
+        (None, Some(kwp), None) if kwp > 0.0 && kwp <= 100_000.0 => (kwp * 1000.0 / wp).ceil() as usize,
+        (None, None, Some(kwh)) if kwh > 0.0 && kwh.is_finite() => {
+            let mut sum = 0.0;
+            slots
+                .iter()
+                .take_while(|s| {
+                    let before = sum;
+                    sum += energy(s.2);
+                    before < kwh
+                })
+                .count()
+        }
+        (None, None, None) => slots.len(),
+        _ => return Err(bad(c, "give one of `count` (a whole number), `target_kwp` or `target_kwh`, each above 0")),
+    };
+    let short = wanted > slots.len();
+    slots.truncate(wanted);
+    let kwh_year: f64 = slots.iter().map(|s| energy(s.2)).sum();
+    let mut out = json!({
+        "roof": roof, "face": face.face.index, "flat": flat, "fitted": fitted, "panels": slots.len(),
+        "kwp": (slots.len() as f64 * wp / 10.0).round() / 100.0, "kwh_year": kwh_year.round(),
+        "module_m2_per_kwp": (area * 1000.0 / wp * 100.0).round() / 100.0,
+        "assumptions": {"wp": wp, "width": width, "length": length, "efficiency": efficiency, "pr": pr,
+            "energy": "exposure (kWh/m² a year) × module area × efficiency × performance ratio"},
+        "sky": json!(crate::solar::json_of(m, &crate::solar::Study { faces: Vec::new(), ..study.clone() }, false)["sky"]),
+    });
+    if !rows.is_null() {
+        out["rows"] = rows;
+    }
+    if short {
+        out["note"] = json!(format!("only {} panels fit where the sun is enough; more were asked", slots.len()));
+    }
+    if dry || slots.is_empty() {
+        return Ok(out);
+    }
+    // The family, the first time; then the panels.
+    let (family, definition) = crate::solar::panel_family(m.language);
+    if !s.model.families.contains_key(&family) {
+        let mut f: crate::family::Family = serde_json::from_value(definition).map_err(|e| bad(c, format!("the panel family: {e}")))?;
+        let lang = s.model.language;
+        if let Some(t) = f.types.values_mut().next() {
+            t.insert(lang.word("Width").to_string(), json!(width));
+            t.insert(lang.word("Length").to_string(), json!(length));
+            t.insert(PEAK.to_string(), json!(wp));
+            t.insert(EFFICIENCY.to_string(), json!(efficiency));
+        }
+        s.model_mut().families.insert(family.clone(), f);
+    }
+    let mut ids = Vec::new();
+    let mut planes: Vec<(i64, Id)> = Vec::new();
+    for (centre, plane, k) in &slots {
+        let params = json!({YEARLY: (energy(*k) * 10.0).round() / 10.0});
+        let placed = match plane {
+            None => {
+                let across = face.face.across;
+                let angle = across[1].atan2(across[0]).to_degrees();
+                work_plane::component(
+                    s,
+                    &json!({"family": family, "at": [centre[0], centre[1]], "angle": angle, "params": params,
+                    "host": {"face": {"element": roof, "face": "top"}}}),
+                )?
+            }
+            Some(([a, b], up)) => {
+                // One reference plane a row, along its lower edge.
+                let key = ((a[0] * up[0] + a[1] * up[1]) / 10.0).round() as i64;
+                let plane = match planes.iter().find(|(k2, _)| *k2 == key) {
+                    Some((_, id)) => *id,
+                    None => {
+                        let far = [b[0] + (b[0] - a[0]) * 100.0, b[1] + (b[1] - a[1]) * 100.0, b[2]];
+                        let r = work_plane::reference_plane(s, &json!({"start": a, "end": far, "up": up}))?;
+                        let id = r["id"].as_u64().ok_or_else(|| bad(c, "no reference plane for a row"))?;
+                        planes.push((key, id));
+                        id
+                    }
+                };
+                let along = [b[0] - a[0], b[1] - a[1]];
+                let angle = along[1].atan2(along[0]).to_degrees();
+                work_plane::component(
+                    s,
+                    &json!({"family": family, "at": centre, "angle": angle, "params": params, "host": {"plane": plane}}),
+                )?
+            }
+        };
+        ids.push(placed["id"].clone());
+    }
+    out["ids"] = json!(ids);
+    let schedule_name = s.model.language.word("Solar Panels").to_string();
+    let fields = json!(["Family", "Type", "Count", {"name": PEAK, "total": true}, {"name": YEARLY, "total": true}]);
+    let table = schedule(
+        s,
+        &json!({"name": schedule_name, "category": "components", "fields": fields, "filters": [{"field": "Family", "op": "equals", "value": family}]}),
+    )?;
+    out["schedule"] = json!({"name": schedule_name, "id": table.get("id").cloned().unwrap_or(Value::Null)});
+    Ok(out)
 }
 
 fn kml_export(s: &mut Session, p: &Value) -> R {

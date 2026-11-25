@@ -249,7 +249,14 @@ pub fn touches_files(cmd: &Command, params: &Value) -> Option<Files> {
             let texture = params.get("texture").is_some_and(|t| t.get("path").is_some_and(|p| !p.is_null()));
             // The favorites are a file of their own: saving, loading or deleting one writes it, listing only reads it.
             let favorites = params.get("action").and_then(Value::as_str).is_some_and(|a| a != "list");
-            if given("path") || given("save") || texture || favorites { Some(Files::Write) } else { None }
+            // A PVGIS file the photovoltaic study scales its sky by is only read.
+            if given("path") || given("save") || texture || favorites {
+                Some(Files::Write)
+            } else if given("pvgis") {
+                Some(Files::Read)
+            } else {
+                None
+            }
         }
     }
 }

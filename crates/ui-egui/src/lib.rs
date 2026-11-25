@@ -81,6 +81,7 @@ mod shape;
 pub mod shortcuts;
 mod sketch;
 mod sketch3d;
+mod solar;
 pub mod spacemouse;
 mod spots;
 mod standards;
@@ -906,6 +907,8 @@ pub struct BimApp {
     display_dialog: Option<display::DisplayDialog>,
     /// The Sun panel over the 3D view, and the moment it shows before it sets it.
     pub(crate) sun: sun::SunPanel,
+    /// The photovoltaic study in the Sun panel: the roofs' exposure, its map, the panels' target.
+    pub(crate) solar: solar::Solar,
     project_info_dialog: Option<projectinfo::ProjectInfoDialog>,
     /// Structure > Reinforce, while open, and what was typed in it for each kind of host.
     reinforce_dialog: Option<reinforce::ReinforceDialog>,
@@ -1682,6 +1685,7 @@ impl BimApp {
             phasing_dialog: None,
             display_dialog: None,
             sun: Default::default(),
+            solar: Default::default(),
             project_info_dialog: None,
             reinforce_dialog: None,
             reinforce_kept: BTreeMap::new(),

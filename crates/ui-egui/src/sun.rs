@@ -94,6 +94,7 @@ impl BimApp {
             (Day { year: now.day.year, month: 12, day: 31 }.number() - Day { year: now.day.year, month: 1, day: 1 }.number() + 1) as u32;
         let mut minutes = now.minutes;
         let (mut play, mut done_dragging, mut dragging) = (false, false, false);
+        let mut solar_asked = crate::solar::Asked::default();
         let mut open = true;
         egui::Window::new(t("Sun and Shadows"))
             .id(egui::Id::new("sun-panel"))
@@ -137,6 +138,7 @@ impl BimApp {
                     ui.add(Slider::new(&mut minutes, 0..=1440).step_by(5.0).custom_formatter(|v, _| sun::clock(v as u32)).text(t("Time")));
                 dragging |= r.dragged();
                 done_dragging |= r.drag_stopped() || (r.changed() && !r.dragged());
+                solar_asked = crate::solar::section(ui, &mut self.solar, place.is_some());
                 ui.horizontal(|ui| {
                     let label = if self.sun.playing { t("Pause") } else { t("Play") };
                     play = ui.button(label).on_hover_text(t("Runs the time through the day")).clicked();
@@ -197,6 +199,7 @@ impl BimApp {
                 self.sun.clock = f64::from(now.minutes);
             }
         }
+        self.solar_asked(ctx, solar_asked);
         if !open {
             self.sun.open = false;
             self.stop_sun();

@@ -226,6 +226,9 @@ pub mod site;
 pub mod skeleton;
 pub mod sketch;
 pub mod snap;
+pub mod solar;
+#[cfg(test)]
+mod solar_tests;
 #[cfg(test)]
 mod splay_tests;
 #[cfg(test)]

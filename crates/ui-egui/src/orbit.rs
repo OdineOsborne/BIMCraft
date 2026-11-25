@@ -1859,6 +1859,7 @@ impl BimApp {
         if let Some(status) = o.paint(ui.ctx(), &p, &mut self.card, mesh.as_ref(), shot) {
             self.status = status;
         }
+        crate::solar::paint_map(&self.solar, &p, &cam, rect, ppp);
         let on_view = |(x, y): (f32, f32)| rect.min + vec2(x / ppp, y / ppp);
         let draw_marks = |marks: &[dims3d::Mark], ink: &dyn Fn(Id, Rgb) -> Color32| {
             for mk in marks {

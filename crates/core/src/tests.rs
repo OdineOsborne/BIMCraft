@@ -2760,6 +2760,10 @@ fn hostile_params_never_panic_or_break_the_model() {
         json!({"family": "Single Door", "type": 1e300}),
         json!({"family": "Single Door", "type": "9 x 9", "mode": "plan"}),
         json!({"family": [], "mode": "elevation"}),
+        // The photovoltaic study: cells too fine or none, a roof that isn't, targets past reason, PVGIS's months garbled.
+        json!({"roof": 1e300, "cell": 1e-300, "count": -1, "target_kwp": 1e300, "monthly": [1e300], "dry_run": "x"}),
+        json!({"roofs": [5, "x"], "cell": 50, "albedo": 7, "pvgis": 5, "grid": 3}),
+        json!({"roof": 100002, "tilt": 1e300, "azimuth": -1, "wp": 0, "pr": 2, "target_kwh": 1e300, "pvgis": "/nonexistent.csv"}),
         // The camera command: an eye on the target, bad coordinates, a lens no camera has, a view that isn't 3D.
         json!({"eye": [0, 0, 0], "target": [0, 0, 0]}),
         json!({"eye": [1e300, 0, 0], "target": [0, 0, 0]}),

@@ -293,3 +293,37 @@ profiles keep their original plain sections. GUID references and prior migration
 section; the CLI/MCP `type` command is the entry point for profile authoring. IFC section recognition currently reads direct
 parameterized extruded Body representations; mapped or otherwise unsupported representations retain the existing import
 fallback. Columns retain steel metadata when IFC marks them load-bearing.
+
+## Photovoltaics
+
+`solar.rs` studies the sun a project's roofs take and lays solar panels on them; both read the sun's place and true north as the
+3D view's shadows do ([views and graphics](views-and-graphics.md#sun-and-shadows)).
+
+**Exposure** (`solar_exposure`): each roof face (`solar::faces_of`, each of the roof's pieces' top: a hipped roof's four slopes,
+a flat roof's one) is sampled on a grid in its own plane (`cell`, 500 mm), and each cell adds up the year: the sun hour by hour
+(at half past each hour on the place's clock) on Klein's twelve average days of the months, each standing for its month; the
+clear sky's beam normal irradiance by Meinel and Meinel's air-mass model (`1353 · 0.7^(AM^0.678)` W/m², the air mass by Kasten
+and Young) on the cell's plane where the sun reaches it, a tenth of it as the sky's diffuse share, isotropic on a tilted plane
+(`(1 + cos β) / 2`), and the ground's reflection (`albedo`, 0.2, `(1 − cos β) / 2`). What the sun reaches is the model's own
+shadow: for each hour a shadow map of the scene from the sun (`Scene::sun_map_sized`, `MAP_SIDE` 1024 texels), the cell lifted
+30 mm off its roof. The reply gives each face's tilt, azimuth (true), area, mean kWh/m² a year, each month's, its share of the
+best plane there (facing the equator at the tilt that takes most, unshaded, every 5°) and the grid itself for a map. A clear
+sky gives the most the place's sun can give, an upper bound, and `sky` says so; real weather comes from **PVGIS** (the JRC's
+tool, never reached from here): the user downloads its Monthly radiation file for the place and gives it as `pvgis` (its
+`H(h)_m` column, averaged over its years; or twelve numbers as `monthly`), and each month of every cell is scaled by that
+month's PVGIS over the clear sky's on the level, which treats beam and diffuse alike (an approximation).
+
+**Panels** (`solar_panels`): components of the Solar Panel family, made the first time (`solar::panel_family`: a glass slab
+`Width` 1134 by `Length` 1722 by 35, `Peak Power` 430 W and `Efficiency` 0.22 its type's, `Yearly Energy` each panel's own;
+work plane-based and not always vertical, so it tilts with what it is on; IFC writes it as `IfcSolarDevice` `.SOLARPANEL.`, and
+IFC2x3 as its energy conversion device). On a sloped face (over 3°) they lie in its plane, hosted on the roof's top face, `margin`
+(300) from its edges and `ridge` (500) from the edges along its top, `gap` (20) apart, portrait. On a flat face they stand in rows
+tilted `tilt` (the latitude less 10° by default) facing true `azimuth` (the equator), each row a reference plane through its
+lower edge, the rows spaced so that at solar noon on the winter solstice one doesn't shade the next: gap `L · sin β / tan h_min`,
+`h_min = 90° − latitude − 23.44°`, pitch `L · cos β` plus the gap. That rule ignores the rows' ends and the hours either side of
+noon, so a few percent of losses to the rows' shade remain; a flat roof's panels are reckoned on their own tilted plane with the
+model's shadows, but not the rows' on each other. The places go best first: all that fit, `count`, or as many as reach
+`target_kwp` (`ceil(kWp · 1000 / Wp)`) or `target_kwh`; a place under `threshold` kWh/m² is left out. Each panel's energy is its
+exposure × its area × its efficiency × `pr`, the performance ratio (0.80 by default, an assumption the reply repeats). With 430 Wp
+modules 7 make about 3 kWp and 14 about 6 kWp, some 4.5 m² of module a kWp. Under the clear sky the tests' house at 45° N (a south slope of 30°) makes about 1,800 kWh a kWp a year: an upper bound, which real weather (PVGIS) brings well down. The command makes the `Solar Panels` schedule
+(Family, Type, Count, Peak Power and Yearly Energy totalled). Tests: `solar_tests.rs`.
