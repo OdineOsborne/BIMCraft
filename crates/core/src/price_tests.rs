@@ -394,8 +394,8 @@ fn a_wall_says_its_volume_as_well_as_its_area_both_net_of_its_openings() {
     run(&mut s, "type", json!({"category": "door", "name": "D 900", "width": 900, "height": 2100})).expect("a door type");
     run(&mut s, "door", json!({"wall": wall, "offset": 1000, "type": "D 900"})).expect("a door");
     let e = crate::commands::element_json(&s.model, wall);
-    // A wall 200 mm thick: 15 m² gross is 3 m³, and 13,11 m² net is 2,62 m³.
-    assert_eq!((e["volume_m3"].as_f64(), e["net_volume_m3"].as_f64()), (Some(3.0), Some(2.62)));
+    // A wall 200 mm thick: 15 m² gross would be 3 m³, and 13,11 m² net is 2,62 m³. Its Volume is net, as Revit's is.
+    assert_eq!((e["volume_m3"].as_f64(), e["net_volume_m3"].as_f64()), (Some(2.622), Some(2.62)));
 }
 
 /// The lines of `f` that hold `what`, for an assertion to say what it found instead.

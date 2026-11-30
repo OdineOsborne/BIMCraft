@@ -44,7 +44,7 @@ enum Thumb {
 #[derive(Default)]
 pub struct Home {
     pub shown: bool,
-    /// Whether it was brought up over a project, which Back (and Ctrl+D, as in Revit) goes back to.
+    /// Whether it was brought up over a project, which Back (and Ctrl+D) goes back to.
     pub over: bool,
     thumbs: HashMap<PathBuf, Thumb>,
     drawn: Option<Receiver<(PathBuf, Option<ColorImage>)>>,
@@ -76,7 +76,8 @@ pub fn picture(path: &Path) -> Option<ColorImage> {
     if !is_project || !meta.is_file() || meta.len() > MAX_THUMB_FILE {
         return None;
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    // A project is zipped (`bimc.rs`): its JSON is held to the same size, which is what says how long its picture takes.
+    let text = bimcraft_core::bimc::unpack(std::fs::read(path).ok()?, MAX_THUMB_FILE).ok()?;
     std::panic::catch_unwind(|| {
         let m = Model::from_json(&text).ok()?;
         let scene = Scene::new(&m);
@@ -262,7 +263,7 @@ impl BimApp {
         });
         let Some(click) = click else { return };
         match click {
-            Click::New => self.guard(Pending::New, &ctx),
+            Click::New => self.new_project(),
             Click::Open => self.guard(Pending::Open, &ctx),
             Click::NewFamily(c) => {
                 self.new_family(c);

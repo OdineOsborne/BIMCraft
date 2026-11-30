@@ -30,6 +30,15 @@ pub(crate) fn problems(f: &Family, has_material: &dyn Fn(&str) -> bool) -> (Vec<
             .filter(|p| p.reporting && !f.dimensions.iter().any(|d| d.label.as_deref() == Some(p.name.as_str())))
             .map(|p| format!("parameter `{}` reports no dimension: it holds its value", p.name)),
     );
+    // One reported by more than one dimension (a file from before that was refused) reads the last.
+    warnings.extend(f.reported_twice().into_iter().map(|(name, dims)| {
+        let all: Vec<String> = dims.iter().map(|k| (k + 1).to_string()).collect();
+        format!(
+            "parameter `{name}` is reported by dimensions {}: it reads dimension {}, the last; a reporting parameter is one dimension's",
+            all.join(", "),
+            dims.last().map_or(0, |k| k + 1)
+        )
+    }));
     (errors, warnings)
 }
 
@@ -192,6 +201,11 @@ fn geometry(f: &Family, out: &mut Vec<String>) {
         Some(Val::Number(x)) => Some(*x),
         _ => None,
     };
+    // Pivots that fail their check may read each other round a cycle, which the solve would follow as deep as it may (issue
+    // 465: more stack than a thread has unoptimised); `Family::check` has said what's wrong with them, and nothing is solved.
+    if f.check_pivots().is_err() {
+        return;
+    }
     let mut faults: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for ty in f.types.keys() {
         // A type whose formulas don't work out has `Family::check`'s error to say so; its geometry is beyond telling.

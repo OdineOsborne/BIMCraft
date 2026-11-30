@@ -45,7 +45,7 @@ fn sheet(drawn: impl Fn(P2) -> P2, basement: [[f64; 2]; 2]) -> Session {
     let mut lines = box_of(|p| p);
     lines.extend(box_of(drawn));
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": drawing(&lines)})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": drawing(&lines)})).expect("it comes in");
     let parts = json!([
         {"name": "PIANTA PIANO TERRA", "kind": "plan", "region": [[-2000, -2000], [12_000, 8000]]},
         {"name": "PIANTA PIANO SEMINTERRATO", "kind": "plan", "region": basement},

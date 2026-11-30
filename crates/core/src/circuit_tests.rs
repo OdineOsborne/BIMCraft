@@ -338,7 +338,7 @@ fn circuits_are_saved_by_guid_and_open_again_in_the_inspect_with_their_load() {
     assert_eq!(r["counts"]["circuit"], json!(1));
     let path = std::env::temp_dir().join(format!("bimcraft-circuit-{}.bimcraft", std::process::id()));
     run(&mut s, "save", json!({"path": path.to_str().unwrap()}));
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let file: Value = serde_json::from_str(&crate::bimc::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(file["format"], json!(crate::model::FORMAT));
     let mut t = Session::new();
     let r = run(&mut t, "open", json!({"path": path.to_str().unwrap()}));
@@ -349,8 +349,8 @@ fn circuits_are_saved_by_guid_and_open_again_in_the_inspect_with_their_load() {
     }
     assert_eq!(t.model.check(), Ok(()));
     // The voltage and the wire type are the file's GUIDs, so a rename in the project follows.
-    let text = std::fs::read_to_string(&path).unwrap();
-    assert!(!text.contains("\"voltage\": \"127 V\""), "a name of the library is its GUID in a file");
+    let text = crate::bimc::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"voltage\":\"127 V\""), "a name of the library is its GUID in a file");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -445,7 +445,7 @@ fn ifc_path(tag: &str) -> std::path::PathBuf {
 fn written(s: &mut Session, tag: &str) -> String {
     let path = ifc_path(tag);
     run(s, "save", json!({"path": path}));
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = crate::bimc::read_to_string(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     text
 }
@@ -539,6 +539,38 @@ fn a_circuit_comes_back_from_ifc_with_its_board_devices_breaker_voltage_and_wire
     let (u, r) = read(&again, "again");
     assert_eq!(r["skipped"], json!([]), "{r}");
     assert_eq!(element_json(&u.model, u.model.elements.id(s.model.guid(c)).unwrap())["rating_a"], json!(10.0));
+}
+
+#[test]
+fn a_circuit_comes_back_from_ifc4x3_on_its_board() {
+    use crate::ifc::{Origin, Schema, export_as};
+    // IFC4.3 writes a board as an `IfcDistributionBoard`, which is read as a board as IFC4's class is.
+    let (s, b, _, c) = wired();
+    let (t, r) = read(&export_as(&s.model, Origin::Internal, Schema::Ifc4x3), "ifc4x3");
+    let there = |id: Id| t.model.elements.id(s.model.guid(id));
+    let board = there(b).unwrap_or_else(|| panic!("the board came back: {r}"));
+    let circuit = there(c).unwrap_or_else(|| panic!("the circuit came back: {r}"));
+    let (a, z) = (element_json(&s.model, c), element_json(&t.model, circuit));
+    assert_eq!(z["panel_id"], json!(board));
+    // Its load is its devices' connectors': each luminaire's voltage came back.
+    for k in ["name", "number", "rating_a", "poles", "installed_va"] {
+        assert_eq!(a[k], z[k], "{k}");
+    }
+}
+
+#[test]
+fn a_luminaires_connector_comes_back_from_ifc2x3_by_its_nominal_voltage() {
+    use crate::ifc::{Origin, Schema, export_as};
+    let (s, _, d, _) = wired();
+    let file = export_as(&s.model, Origin::Internal, Schema::Ifc2x3);
+    assert!(file.contains("'NominalVoltage'"));
+    let (t, r) = read(&file, "ifc2x3");
+    let lamp = t.model.elements.id(s.model.guid(d[0])).unwrap_or_else(|| panic!("the luminaire came back: {r}"));
+    let Some(Element::Component(c)) = t.model.elements.get(lamp) else { panic!("a component: {r}") };
+    let family = t.model.families.get(&c.family).unwrap_or_else(|| panic!("its family {}", c.family));
+    assert!(!family.connectors.is_empty(), "its family has a connector: {r}");
+    // The voltage is the connector's, as `RatedVoltage` is in IFC4, not a parameter of its own.
+    assert!(!t.model.parameters.contains_key("NominalVoltage"), "{:?}", t.model.parameters.keys().collect::<Vec<_>>());
 }
 
 #[test]

@@ -249,7 +249,7 @@ fn layers_tab(ui: &mut Ui, d: &TraceDialog, m: &Model, run: &mut Option<Value>) 
     ui.label(RichText::new(said).color(pal().muted));
     ui.add_space(6.0);
     if ui.button(t("Read the Layer Names Again")).clicked() {
-        let read = bimcraft_core::underlay::read_phases(m, u);
+        let read = bimcraft_core::cad_underlay::read_phases(m, u);
         let rows: Vec<Value> = drawing
             .layers
             .iter()
@@ -325,7 +325,7 @@ fn parts_tab(ui: &mut Ui, d: &TraceDialog, m: &Model, run: &mut Option<Value>, m
         // The survey's own caption for it, where it writes one: a sheet is captioned under it, larger than anything
         // written inside it.
         let taken = |name: &String| parts.iter().any(|part: &Part| part.name == *name);
-        let name = bimcraft_core::underlay::caption(m, u, region)
+        let name = bimcraft_core::cad_underlay::caption(m, u, region)
             .filter(|said| !taken(said))
             .unwrap_or_else(|| tf("Part {}", &[&(parts.len() + 1).to_string()]));
         parts.push(Part { name, kind: PartKind::Plan, region, level: d.level, phase: None, anchor: None });
@@ -379,13 +379,13 @@ fn parts_tab(ui: &mut Ui, d: &TraceDialog, m: &Model, run: &mut Option<Value>, m
                         ui.label("");
                     }
                     true => {
-                        let read = bimcraft_core::underlay::heights(m, u, part.region);
-                        let said = match (read.marks.len(), read.worst <= bimcraft_core::underlay::HEIGHTS_AGREE) {
+                        let read = bimcraft_core::cad_underlay::heights(m, u, part.region);
+                        let said = match (read.marks.len(), read.worst <= bimcraft_core::cad_underlay::HEIGHTS_AGREE) {
                             (0, _) => t("None written").to_string(),
                             (n, true) => tf("{} heights, within {} mm", &[&n.to_string(), &format!("{:.0}", read.worst)]),
                             (n, false) => tf("{} heights, {} mm apart", &[&n.to_string(), &format!("{:.0}", read.worst)]),
                         };
-                        let colour = match read.worst <= bimcraft_core::underlay::HEIGHTS_AGREE {
+                        let colour = match read.worst <= bimcraft_core::cad_underlay::HEIGHTS_AGREE {
                             true => pal().muted,
                             false => pal().error,
                         };
@@ -1201,14 +1201,10 @@ fn stair_shown(ui: &mut Ui, report: &Value) {
     for l in report["landings"].as_array().into_iter().flatten() {
         let (Some(at), Some(which)) = (l["at"].as_f64(), l["which"].as_str()) else { continue };
         let risers = format!("{at:.0}");
-        let said = match (l["winders"].as_u64().unwrap_or(0), l["radius"].as_f64().unwrap_or(0.0)) {
-            (0, _) => tf("After {} risers it turns {}.", &[&risers, t(which)]),
-            // A radius makes those treads a curved run, drawn about a centre that far inside the run.
-            (on, radius) if radius > 0.0 => tf(
-                "After {} risers it turns {} on {} curved treads, the inside of them {} mm from the centre.",
-                &[&risers, t(which), &on.to_string(), &format!("{radius:.0}")],
-            ),
-            (on, _) => tf("After {} risers it turns {} on {} fanned treads.", &[&risers, t(which), &on.to_string()]),
+        // A curved run the plan draws is built as winders fanned round the turn's inside corner, as upstream's stairs turn.
+        let said = match l["winders"].as_u64().unwrap_or(0) {
+            0 => tf("After {} risers it turns {}.", &[&risers, t(which)]),
+            on => tf("After {} risers it turns {} on {} fanned treads.", &[&risers, t(which), &on.to_string()]),
         };
         ui.label(RichText::new(said).color(pal().muted));
         if let Some(off) = l["off"].as_f64().filter(|off| *off > 1.0) {

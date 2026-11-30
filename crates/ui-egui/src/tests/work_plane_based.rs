@@ -1,5 +1,4 @@
 use super::*;
-use egui_kittest::kittest::NodeT;
 
 /// A box, a work plane-based family `Sign` that tilts with its plane, and a reference plane `Ramp` rising 30 degrees north.
 const SIGN: &str = r#"family {"name": "Sign", "types": {"A": {}}, "options": {"work_plane_based": true, "always_vertical": false}, "forms": [{"profile": [[0, 0], [600, 0], [600, 600], [0, 600]], "to": 50}]}
@@ -150,11 +149,11 @@ fn properties_show_revits_level_and_elevation_from_level_for_a_component_not_wor
     let c = *ids(&h, "component").last().unwrap();
     h.state_mut().selection = vec![c];
     h.run();
-    // The Properties row, not the Level tool the ribbon shows as well.
-    assert!(h.get_all_by_label("Level").any(|n| n.accesskit_node().role() != Role::Button));
+    // Its row's box, not the ribbon's Level tool (Datum keeps it at 1280).
+    assert!(h.query_by_role_and_label(Role::ComboBox, "Level").is_some());
     assert!(h.query_by_label("Height Offset From Level").is_none());
     let elevation = h.get_by_role_and_label(Role::TextInput, "Elevation from Level").value().unwrap_or_default();
-    assert_eq!(elevation, "450", "the same value, under Revit's name");
+    assert_eq!(elevation, "450 mm", "the same value, under Revit's name");
     for gone in ["Schedule Level", "Work Plane", "Offset from Host"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }

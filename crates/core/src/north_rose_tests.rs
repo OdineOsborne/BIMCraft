@@ -43,14 +43,16 @@ fn linked(body: &str) -> Session {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("pianta.dxf");
     let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
-    for [x0, y0, x1, y1] in [[0.0, 0.0, 10_000.0, 0.0], [10_000.0, 0.0, 10_000.0, 6000.0], [10_000.0, 6000.0, 0.0, 6000.0], [0.0, 6000.0, 0.0, 0.0]] {
+    for [x0, y0, x1, y1] in
+        [[0.0, 0.0, 10_000.0, 0.0], [10_000.0, 0.0, 10_000.0, 6000.0], [10_000.0, 6000.0, 0.0, 6000.0], [0.0, 6000.0, 0.0, 0.0]]
+    {
         text.push_str(&format!("0\nLINE\n8\nMURI\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n"));
     }
     text.push_str(body);
     text.push_str("0\nENDSEC\n0\nEOF\n");
     std::fs::write(&path, text).unwrap();
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": path.to_string_lossy()})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": path.to_string_lossy()})).expect("it comes in");
     s
 }
 

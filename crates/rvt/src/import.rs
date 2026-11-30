@@ -92,10 +92,14 @@ pub(crate) struct Import {
     /// The model's wall for each Revit wall made, and the walls left out for having no layers (curtain walls): hosts of doors.
     pub walls: HashMap<u32, Id>,
     pub curtain: BTreeSet<u32>,
+    /// The doors and windows set in curtain walls, which come in as components (`generic.rs`).
+    pub in_curtain: BTreeSet<u32>,
     /// The model's roof for each Revit roof made: the walls whose tops follow one name it.
     pub roofs: HashMap<u32, Id>,
     /// What was left out or noted, by (left out, kind, reason): the ids it concerned. Told as one line each in the end.
     groups: BTreeMap<(bool, String, String), Vec<u32>>,
+    /// How each material the file names looks, by its name, given to the model's material of that name once they are made.
+    pub looks: BTreeMap<String, crate::data::Look>,
 }
 
 impl Import {
@@ -267,8 +271,10 @@ pub(crate) fn build(revit: &mut Revit, name: &str) -> Result<(Imported, HashMap<
         levels: HashMap::new(),
         walls: HashMap::new(),
         curtain: BTreeSet::new(),
+        in_curtain: BTreeSet::new(),
         roofs: HashMap::new(),
         groups: BTreeMap::new(),
+        looks: BTreeMap::new(),
     };
     let release = survey.release;
     let (mut facts, inv) = Facts::of(survey);
@@ -278,14 +284,16 @@ pub(crate) fn build(revit: &mut Revit, name: &str) -> Result<(Imported, HashMap<
     walls::wanted(&facts, &mut wants.data);
     floors::wanted(&facts, &mut wants.data);
     roofs::wanted(&facts, &mut wants.data);
-    openings::wanted(&facts, &mut wants.data);
+    openings::wanted(&facts, &mut wants);
     columns::wanted(&facts, &mut wants);
     beams::wanted(&facts, &mut wants);
     footings::wanted(&facts, &mut wants);
     rooms::wanted(&facts, &mut wants);
     pipes::wanted(&facts, &mut wants.data);
     ducts::wanted(&facts, &mut wants.data);
+    generic::wanted(&facts, &mut wants);
     let gathered = revit.gather(release, &facts.tags, &facts.ids, &wants).map_err(e)?;
+    cx.looks = gathered.looks.iter().filter_map(|(id, l)| Some((gathered.materials.get(id)?.clone(), *l))).collect();
     walls::import(&mut cx, &facts, &gathered);
     floors::import(&mut cx, &facts, &gathered);
     roofs::import(&mut cx, &facts, &gathered);
@@ -312,7 +320,7 @@ pub(crate) fn build(revit: &mut Revit, name: &str) -> Result<(Imported, HashMap<
     let held: Vec<(u32, Record)> = read.iter().filter_map(|id| facts.current.remove(id).map(|r| (*id, r))).collect();
     framing::import(&mut cx, &facts);
     facts.current.extend(held);
-    generic::import(&mut cx, &facts, &inv);
+    generic::import(&mut cx, &facts, &gathered, &inv);
     let from = cx.from.clone();
     finish(cx, format!("Revit {release}")).map(|i| (i, from))
 }
@@ -409,6 +417,13 @@ fn unread(cx: &mut Import, inv: &Inventory) {
 /// What breaks a rule is left out with the rule (a wall takes its doors and windows along), then the model is checked once more.
 fn finish(mut cx: Import, schema: String) -> Result<Imported, String> {
     cx.model.adopt_materials();
+    // Each material the model makes of the file's takes its look: its shading colour, and how much shows through it, in percent.
+    for (name, look) in &cx.looks {
+        if let Some(m) = cx.model.materials.get_mut(name) {
+            m.color = look.color;
+            m.transparency = (look.transparency * 100.0).round().clamp(0.0, 100.0) as u8;
+        }
+    }
     // What the import put in the library (types, materials) and its parts get their ids and GUIDs, as `Model::check` asks.
     cx.model.sync_library();
     let m = &mut cx.model;

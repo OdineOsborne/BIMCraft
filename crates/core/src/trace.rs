@@ -300,7 +300,7 @@ fn faces_of(m: &Model, u: &Underlay, how: &How) -> Result<Lines, String> {
     let mut marks: Vec<(P2, P2)> = Vec::new();
     let mut mark_layers: Vec<usize> = Vec::new();
     let mut longest = 0.0f64;
-    for (layer, points, closed) in crate::underlay::lines_by_layer(m, u) {
+    for (layer, points, closed) in crate::cad_underlay::lines_by_layer(m, u) {
         let at = match names.iter().position(|n| *n == layer) {
             Some(at) => at,
             None => {
@@ -492,10 +492,10 @@ pub fn curves(m: &Model, u: &Underlay, how: &How) -> Result<Vec<Curve>, String> 
     let how = how.checked()?;
     // The arcs it draws where it is being read: an arc of no size is none, and one drawn outside the area asked
     // for belongs to what is drawn beside it, as a line does.
-    let at = |bend: &crate::underlay::Bend, deg: f64| {
+    let at = |bend: &crate::cad_underlay::Bend, deg: f64| {
         P2(bend.at.0 + bend.radius * deg.to_radians().cos(), bend.at.1 + bend.radius * deg.to_radians().sin())
     };
-    let bends: Vec<crate::underlay::Bend> = crate::underlay::arcs(m, u)
+    let bends: Vec<crate::cad_underlay::Bend> = crate::cad_underlay::arcs(m, u)
         .into_iter()
         .map(|(_, bend)| bend)
         .filter(|bend| {

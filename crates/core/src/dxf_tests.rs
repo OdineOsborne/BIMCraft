@@ -331,8 +331,8 @@ fn the_words_of_a_drawing_are_drawn_under_the_plan_and_are_no_lines_of_the_build
     }];
     m.drawings.insert("rilievo.dxf".into(), std::sync::Arc::new(crate::dxf::Drawing { layers, scale: 1.0, ..Default::default() }));
     let u = crate::model::Underlay { name: "Rilievo".into(), path: "rilievo.dxf".into(), scale: 1.0, ..Default::default() };
-    assert!(crate::underlay::lines(&m, &u).is_empty(), "a word is no line to snap to or to trace");
-    let drawn = crate::underlay::words(&m, &u);
+    assert!(crate::cad_underlay::lines(&m, &u).is_empty(), "a word is no line to snap to or to trace");
+    let drawn = crate::cad_underlay::words(&m, &u);
     assert!(drawn.len() >= 4, "A and B are drawn with four strokes between them: {}", drawn.len());
     assert!(drawn.iter().flat_map(|(_, points)| points).all(|p| p.1 >= -1.0), "a word stands on its line, y up: {drawn:?}");
 }
@@ -489,8 +489,8 @@ fn a_dimension_is_drawn_under_the_plan_and_is_no_line_of_the_building() {
     }];
     m.drawings.insert("rilievo.dxf".into(), std::sync::Arc::new(crate::dxf::Drawing { layers, scale: 1.0, ..Default::default() }));
     let u = crate::model::Underlay { name: "Rilievo".into(), path: "rilievo.dxf".into(), scale: 1.0, ..Default::default() };
-    assert!(crate::underlay::lines(&m, &u).is_empty(), "a measurement is no line to trace or snap to");
-    let drawn = crate::underlay::measures(&m, &u);
+    assert!(crate::cad_underlay::lines(&m, &u).is_empty(), "a measurement is no line to trace or snap to");
+    let drawn = crate::cad_underlay::measures(&m, &u);
     assert!(drawn.len() >= 4, "the two lines out to it, the line it is written along and the figure: {}", drawn.len());
     // The figure is written beside the line and reads the right way up, so its strokes stand above it.
     let above = drawn.iter().flat_map(|(_, points)| points).filter(|p| p.1 < -500.0).count();
@@ -661,8 +661,8 @@ fn a_hatch_is_drawn_under_the_plan_and_is_no_line_of_the_building() {
     }];
     m.drawings.insert("rilievo.dxf".into(), std::sync::Arc::new(crate::dxf::Drawing { layers, scale: 1.0, ..Default::default() }));
     let u = crate::model::Underlay { name: "Rilievo".into(), path: "rilievo.dxf".into(), scale: 1.0, ..Default::default() };
-    assert!(crate::underlay::lines(&m, &u).is_empty(), "a hatch is no wall face to trace or snap to");
-    let filled = crate::underlay::fills(&m, &u);
+    assert!(crate::cad_underlay::lines(&m, &u).is_empty(), "a hatch is no wall face to trace or snap to");
+    let filled = crate::cad_underlay::fills(&m, &u);
     assert_eq!(filled.len(), 1, "{filled:?}");
     assert_eq!(filled[0].0, "retini");
     assert_eq!(filled[0].1[0], P2(0.0, 0.0), "where the underlay stands");

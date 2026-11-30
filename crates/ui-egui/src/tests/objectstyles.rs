@@ -6,7 +6,7 @@ use bimcraft_core::styles::ObjectStyle;
 
 #[test]
 fn object_styles_set_each_categorys_pens_in_one_step() {
-    let mut h = app(BOX);
+    let mut h = wide(BOX);
     press(&mut h, "Manage");
     press(&mut h, "Object Styles");
     assert!(h.state().object_styles_dialog.is_some());

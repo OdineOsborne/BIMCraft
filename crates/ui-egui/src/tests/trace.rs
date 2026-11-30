@@ -46,7 +46,7 @@ fn linked(lines: &[(String, [f64; 4])], scale: Option<f64>) -> Harness<'static, 
     if let Some(k) = scale {
         p["scale"] = json!(k);
     }
-    h.state_mut().session.execute("underlay", &p).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &p).expect("it comes in");
     h.run();
     h
 }
@@ -130,7 +130,7 @@ fn a_part_is_added_from_the_crop_with_the_survey_own_name_for_it_and_traced_by_n
     lines.extend(room("MURI", [100_000.0, 0.0, 108_000.0, 6000.0], 300.0));
     let caption = "0\nTEXT\n8\nTESTO\n10\n2000\n20\n-900\n40\n300\n1\nPIANTA PIANO TERRA\n";
     let mut h = app("");
-    h.state_mut().session.execute("underlay", &json!({"path": drawing_with(&lines, caption)})).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &json!({"path": drawing_with(&lines, caption)})).expect("it comes in");
     let level = h.state().plan_level().expect("a plan");
     let region = json!({"view": level, "region": [[-2000.0, -2000.0], [9000.0, 7000.0]]});
     h.state_mut().session.execute("crop", &region).expect("it crops");
@@ -189,7 +189,7 @@ TESTO
 PROSPETTO SUD
 ";
     let mut h = app("");
-    h.state_mut().session.execute("underlay", &json!({"path": drawing_with(&lines, captions)})).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &json!({"path": drawing_with(&lines, captions)})).expect("it comes in");
     h.run();
     shortcut(&mut h, "ZF");
     shortcut(&mut h, "TW");
@@ -414,12 +414,9 @@ fn the_walls_tab_says_the_curved_run_the_plan_draws_between_two_runs() {
     shortcut(&mut h, "TW");
     press(&mut h, "Find Walls");
     press(&mut h, "Read the Stair");
-    // The same twelve risers as over a fan of three treads, and the radius the plan draws the two arcs at.
+    // The same twelve risers as over a fan of three treads: the curve is built as one.
     assert!(says(&h, "This stair climbs 3000 mm in 12 risers of 250 mm, each step 280 mm deep."), "what it read");
-    assert!(
-        says(&h, "After 5 risers it turns left on 3 curved treads, the inside of them 500 mm from the centre."),
-        "the curved run between its two runs"
-    );
+    assert!(says(&h, "After 5 risers it turns left on 3 fanned treads."), "the curved run between its two runs");
     press(&mut h, "Build This Stair");
     assert_eq!(stairs_of(&h), vec![(1000.0, 280.0, 12)], "as deep and as wide as the plan draws it");
 }
@@ -616,7 +613,7 @@ fn a_storey_whose_stair_climbs(how: Climb) -> Harness<'static, BimApp> {
                    0\nTEXT\n8\nQUOTE\n10\n20500\n20\n3000\n40\n250\n1\n72.80\n";
     let mut h = app("");
     let drawn = drawing_with(&lines, &format!("{heights}{bows}"));
-    h.state_mut().session.execute("underlay", &json!({"path": drawn})).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &json!({"path": drawn})).expect("it comes in");
     let parts = json!([
         {"name": "PIANTA", "kind": "plan", "region": [[-2000, -2000], [12_000, 8000]]},
         {"name": "PROSPETTO SUD", "kind": "elevation", "region": [[19_000, -2000], [31_000, 8000]]},
@@ -758,7 +755,7 @@ fn a_drawing_that_measures_on_itself_says_what_scale_to_link_it_with() {
         one_room("MURI").into_iter().map(|(l, [a, b, c, d])| (l, [a / 1000.0, b / 1000.0, c / 1000.0, d / 1000.0])).collect();
     let measure = "0\nDIMENSION\n8\nQUOTE\n70\n32\n10\n4\n20\n-1\n13\n0\n23\n0\n14\n8\n24\n0\n50\n0\n1\n800\n";
     let mut h = app("");
-    h.state_mut().session.execute("underlay", &json!({"path": drawing_with(&small, measure)})).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &json!({"path": drawing_with(&small, measure)})).expect("it comes in");
     h.run();
     shortcut(&mut h, "TW");
     press(&mut h, "Find Walls");
@@ -841,7 +838,7 @@ fn a_surveyed_plot() -> Harness<'static, BimApp> {
     }
     let mut h = app("");
     let drawn = drawing_with(&[], &marks);
-    h.state_mut().session.execute("underlay", &json!({"path": drawn})).expect("it comes in");
+    h.state_mut().session.execute("cad_underlay", &json!({"path": drawn})).expect("it comes in");
     let parts = json!([{"name": "RILIEVO", "kind": "plan", "region": [[-2000, -2000], [12_000, 12_000]]}]);
     h.state_mut().session.execute("cad_parts", &json!({"parts": parts})).expect("it takes them");
     h.run();

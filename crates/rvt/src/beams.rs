@@ -107,12 +107,12 @@ pub(crate) fn import(cx: &mut Import, f: &Facts, g: &Gathered) {
             let elevation = base.and_then(|l| f.elevations.get(&l).copied()).unwrap_or(0.0);
             let over = |z: f64| micron(mm(z) - mm(elevation));
             let (offset, at_end) = (over(start[2]), over(end[2]));
-            let name = symbol_name(r, &symbols, g, OST_STRUCTURAL_FRAMING).unwrap_or_else(|| "Imported beam".to_string());
+            let name = symbol_name(r, &symbols, g, OST_STRUCTURAL_FRAMING, f.release).unwrap_or_else(|| "Imported beam".to_string());
             let type_name = kind(
                 cx.model.types.runs.entry("beam".to_string()).or_default(),
                 &name,
                 |t: &RunType| (t.width - width).abs() < SAME_SECTION_MM && (t.depth - depth).abs() < SAME_SECTION_MM && !t.round,
-                RunType { width, depth, round: false, material: String::new(), profile: None },
+                RunType { width, depth, round: false, material: String::new(), profile: None, clear_section: None },
             );
             Ok(Run {
                 type_name,

@@ -1,1000 +1,526 @@
-//! CAD drawings under a plan, as Revit's Link CAD: a survey or a consultant's drawing shown under the model, to be
-//! traced over and snapped to, never edited. The file is read by [`crate::dxf`] and held in `Model::drawings`, keyed by
-//! its path; the project's file holds the path alone, as a linked model's does, so a drawing of any size costs a
-//! project nothing.
-//!
-//! What a view draws, and what a point snaps to, is [`lines`]: the drawing's shapes where the underlay stands, turned
-//! by its angle, in this project's millimetres. An arc becomes the line through the points along it, as a plan draws
-//! every curve.
+//! Underlays, as Archicad's Trace & Reference: another view drawn under (or over) the one on screen, in one colour, as its
+//! own settings draw it (its view range, its graphics, its crop), never picked, only snapped to. Any plan, section or
+//! elevation may show any other: a plan of the floor below, the plan in a section, an elevation in another. They are fitted
+//! by the internal origin, and may be moved and turned about it; what a view shows under it is the view's own, saved with it
+//! ([`Underlay`], each view's `underlay`). The desktop makes it away from the interface's thread, after the view itself.
+
+use serde::{Deserialize, Serialize};
 
 use crate::geom::P2;
-use crate::model::{Model, Underlay};
+use crate::graphics;
+use crate::model::{Element, Guid, Id, Key, MAX_COORD, Model};
+use crate::render::{self, Drawing, Part, Prim, Rgb, View};
+use crate::view3d::{Image, MAX_SIDE};
 
-/// The lines the underlay draws, in this project's millimetres: each a run of points and whether it closes. An underlay
-/// whose drawing is not loaded draws nothing, as a link that is not loaded shows nothing.
-pub fn lines(m: &Model, u: &Underlay) -> Vec<(Vec<P2>, bool)> {
-    lines_by_layer(m, u).into_iter().map(|(_, points, closed)| (points, closed)).collect()
+/// A picture an underlay holds: a section's or an elevation's, in its colour, row by row red, green, blue and alpha.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
-/// The same, each line with the layer it is drawn on: what a view needs to draw a layer as its phase says.
-pub fn lines_by_layer(m: &Model, u: &Underlay) -> Vec<(String, Vec<P2>, bool)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    // The drawing was read in its own units; `scale` is what it was read with, so its points are millimetres already.
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(String, Vec<P2>, bool)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            match shape {
-                crate::dxf::drawing::Shape::Line(line) => out.push((layer.name.clone(), line.iter().map(|p| place(*p)).collect(), false)),
-                crate::dxf::drawing::Shape::Path { points, closed } => {
-                    out.push((layer.name.clone(), points.iter().map(|p| place(*p)).collect(), *closed))
-                }
-                crate::dxf::drawing::Shape::Arc { at, radius, from, to } => {
-                    out.push((
-                        layer.name.clone(),
-                        crate::geom::along_arc(*at, *radius, *from, *to).into_iter().map(place).collect(),
-                        false,
-                    ));
-                }
-                // A point a survey measured is a place and no line: it is drawn ([`marks`]), and the ground is read
-                // off the points with what the drawing writes beside them ([`survey`]).
-                crate::dxf::drawing::Shape::Point { .. } => {}
-                // A word is what the drawing says and no line of the building: it is drawn ([`words`]) and never
-                // traced over or snapped to, or a survey's lettering would come in as walls.
-                crate::dxf::drawing::Shape::Words { .. } => {}
-                // Nor is a measurement: the two lines it takes its figure out along are a pair of parallel lines a
-                // wall's thickness apart, which is the very thing a trace looks for. It is drawn ([`measures`]).
-                crate::dxf::drawing::Shape::Measure { .. } => {}
-                // Nor is a hatch: its boundary runs along the faces of the wall it fills, and traced it would draw
-                // every one of them twice. It is drawn ([`fills`]).
-                crate::dxf::drawing::Shape::Fill { .. } => {}
-            }
+/// The colour an underlay is drawn in until it is given another: an orange that reads on white and on a dark canvas.
+pub const COLOR: [u8; 3] = [230, 126, 34];
+/// How far an underlay's fills lie toward the paper: a light wash of its colour, so its lines read over them.
+const WASH: f64 = 0.7;
+
+/// What a view shows under it: another view (`view`, by GUID), in `color`, its fills or not, its annotation or not, behind
+/// what the view draws or in `front` of it, moved by `offset` (mm, in the view's own axes: a plan's east and north, a
+/// section's along and up) and turned by `angle` degrees counter-clockwise about where the internal origin falls in the
+/// view. Kept while it is off (`on`), so a view turns it back on as it was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Underlay {
+    pub view: Guid,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub on: bool,
+    #[serde(default = "color", skip_serializing_if = "is_color")]
+    pub color: [u8; 3],
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub fills: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub hide_annotation: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub front: bool,
+    #[serde(default, skip_serializing_if = "is_origin")]
+    pub offset: P2,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub angle: f64,
+}
+
+fn yes() -> bool {
+    true
+}
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+fn color() -> [u8; 3] {
+    COLOR
+}
+fn is_color(c: &[u8; 3]) -> bool {
+    *c == COLOR
+}
+fn is_origin(p: &P2) -> bool {
+    *p == P2(0.0, 0.0)
+}
+fn is_zero(a: &f64) -> bool {
+    *a == 0.0
+}
+
+impl Underlay {
+    /// View `view` shown under another, as an underlay starts: on, in [`COLOR`], with its fills and without its annotation,
+    /// behind, where the internal origin puts it.
+    pub fn of(view: Guid) -> Underlay {
+        Underlay { view, on: true, color: COLOR, fills: true, hide_annotation: true, front: false, offset: P2(0.0, 0.0), angle: 0.0 }
+    }
+
+    /// Where it is put back to by Reset Position: no offset, no turn.
+    pub fn placed(&self) -> bool {
+        is_origin(&self.offset) && self.angle == 0.0
+    }
+
+    /// Its colour, as the drawing takes it.
+    pub fn rgb(&self) -> Rgb {
+        Rgb(self.color[0], self.color[1], self.color[2])
+    }
+
+    /// Turned by `by` degrees counter-clockwise about `about` (the view's own coordinates): where its points went, they turn
+    /// on with them.
+    pub fn turned(&mut self, by: f64, about: P2) {
+        let (sin, cos) = by.to_radians().sin_cos();
+        let o = self.offset - about;
+        self.offset = about + P2(o.0 * cos - o.1 * sin, o.0 * sin + o.1 * cos);
+        self.angle = normal(self.angle + by);
+    }
+}
+
+/// `a` degrees in (-180, 180], rounded to a millionth, so turning by and back comes home.
+pub fn normal(a: f64) -> f64 {
+    let a = (a + 180.0).rem_euclid(360.0) - 180.0;
+    let a = if a <= -180.0 { a + 360.0 } else { a };
+    (a * 1e6).round() / 1e6
+}
+
+/// What kind of view `id` is, as an underlay sees it: a plan (a level's own or a plan view), or a section or an elevation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Plan,
+    Section,
+}
+
+/// The kind of view `id` is, none for one that can't show an underlay or be one (a 3D view, a schedule, a sheet).
+pub fn kind(m: &Model, id: impl Key) -> Option<Kind> {
+    match m.elements.get(id)? {
+        Element::Level(_) | Element::PlanView(_) => Some(Kind::Plan),
+        Element::Section(_) | Element::Elevation(_) => Some(Kind::Section),
+        _ => None,
+    }
+}
+
+/// The underlay view `id` holds, on or off.
+pub fn of(m: &Model, id: impl Key) -> Option<&Underlay> {
+    of_element(m.elements.get(id)?)
+}
+
+/// The underlay element `e` holds, when it is a view that does.
+pub fn of_element(e: &Element) -> Option<&Underlay> {
+    match e {
+        Element::Level(l) => l.underlay.as_ref(),
+        Element::PlanView(v) => v.underlay.as_ref(),
+        Element::Section(v) | Element::Elevation(v) => v.underlay.as_ref(),
+        _ => None,
+    }
+}
+
+/// The slot of view `e`'s underlay; none for an element that isn't a plan, a section or an elevation.
+pub fn slot(e: &mut Element) -> Option<&mut Option<Underlay>> {
+    match e {
+        Element::Level(l) => Some(&mut l.underlay),
+        Element::PlanView(v) => Some(&mut v.underlay),
+        Element::Section(v) | Element::Elevation(v) => Some(&mut v.underlay),
+        _ => None,
+    }
+}
+
+/// The underlay view `id` shows now: on, of a view that is there and can be one, and not of itself. Deleting a view takes
+/// the underlays of it off the views that showed it; one that names a view not there all the same (a file edited by hand)
+/// shows none, and says so ([`missing`]).
+pub fn shown(m: &Model, id: impl Key) -> Option<&Underlay> {
+    let u = of(m, id).filter(|u| u.on)?;
+    let me = m.elements.id(id)?;
+    let source = m.elements.id(u.view).filter(|s| *s != me)?;
+    kind(m, source)?;
+    Some(u)
+}
+
+/// Whether view `id`'s underlay names a view that isn't there any more.
+pub fn missing(m: &Model, id: impl Key) -> bool {
+    of(m, id).is_some_and(|u| m.elements.id(u.view).is_none_or(|s| kind(m, s).is_none()))
+}
+
+/// What `id`'s underlay may be of: every plan, section and elevation but itself, by id.
+pub fn candidates(m: &Model, id: impl Key) -> Vec<Id> {
+    let me = m.elements.id(id);
+    m.views().into_iter().filter(|v| Some(*v) != me && kind(m, *v).is_some()).collect()
+}
+
+/// The view an underlay of plan `id` starts with: the level below its own, else the one above.
+pub fn default_source(m: &Model, id: impl Key) -> Option<Id> {
+    let level = m.plan_level(id)?;
+    let z = m.level(level)?.elevation;
+    let mut levels: Vec<(Id, f64)> = m.lookup().levels().filter_map(|l| Some((l, m.level(l)?.elevation))).collect();
+    levels.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let below = levels.iter().rev().find(|(l, e)| *l != level && *e < z);
+    let above = levels.iter().find(|(l, e)| *l != level && *e >= z);
+    below.or(above).map(|(l, _)| *l)
+}
+
+/// Where the internal origin falls in view `id`'s own coordinates: a plan's are the model's; a section's run along its line
+/// from its start, and up from 0.
+pub fn origin(m: &Model, id: impl Key) -> Option<P2> {
+    match kind(m, id)? {
+        Kind::Plan => Some(P2(0.0, 0.0)),
+        Kind::Section => {
+            let v = m.section(id)?;
+            let u = (v.end - v.start).unit();
+            Some(P2((P2(0.0, 0.0) - v.start).dot(u), 0.0))
         }
     }
-    out
 }
 
-/// A bend of a circle a drawing draws: where its centre stands in the project, how far out it is drawn, and the
-/// angles it runs between, counter-clockwise from the first to the second.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Bend {
-    pub at: P2,
-    pub radius: f64,
-    pub from: f64,
-    pub to: f64,
+fn rotate(p: P2, deg: f64) -> P2 {
+    if deg == 0.0 {
+        return p;
+    }
+    let (sin, cos) = deg.to_radians().sin_cos();
+    P2(p.0 * cos - p.1 * sin, p.0 * sin + p.1 * cos)
 }
 
-impl Bend {
-    /// How far round it goes from `from`, in degrees: a whole circle where it closes on itself.
-    pub fn sweep(&self) -> f64 {
-        let turn = self.to - self.from;
-        if turn <= 0.0 { turn + 360.0 } else { turn }
+/// A point of the underlay's view, in its own coordinates, where it falls in view `target`'s: the internal origins on each
+/// other, then turned and moved as `u` says.
+pub fn place(m: &Model, target: impl Key, u: &Underlay, p: P2) -> Option<P2> {
+    let (from, to) = (origin(m, u.view)?, origin(m, target)?);
+    Some(to + u.offset + rotate(p - from, u.angle))
+}
+
+/// The view through which the underlay's own view draws so that it falls where `view` (the target's) shows it: as large, as
+/// near, turned by the target's turn and the underlay's.
+pub fn source_view(m: &Model, target: impl Key, u: &Underlay, view: View) -> Option<View> {
+    let (from, to) = (origin(m, u.view)?, origin(m, target)?);
+    let c = P2(view.cx, view.cy);
+    let cs = from + rotate(c - to - u.offset, -u.angle);
+    Some(View { cx: cs.0, cy: cs.1, angle: view.angle + u.angle, ..view })
+}
+
+/// An underlay as it is drawn: its lines and fills, in the target view's pixels, and the picture of what a section or an
+/// elevation sees past its line, in its colour and clear elsewhere, with its top left corner.
+pub struct Underlaid {
+    pub drawing: Drawing,
+    pub picture: Option<((f32, f32), Picture)>,
+    /// Whether it is drawn over the view rather than under it.
+    pub front: bool,
+}
+
+impl Underlaid {
+    /// One drawing of both, the picture first: what a PNG of it shows.
+    pub fn into_drawing(self) -> Drawing {
+        let Underlaid { drawing, picture, .. } = self;
+        let Some((at, image)) = picture else { return drawing };
+        let mut d = Drawing::new(drawing.view);
+        d.prims.push(Prim::Image { at, width: image.width, height: image.height, rgba: image.rgba, ink: true });
+        d.owners.push(None);
+        d.parts.push(Part::Projection);
+        d.pens.push(None);
+        d.prims.extend(drawing.prims);
+        d.owners.extend(drawing.owners);
+        d.parts.extend(drawing.parts);
+        d.pens.extend(drawing.pens);
+        d
     }
 
-    /// Whether it is drawn at `deg`, give or take `slack` degrees at either end of it.
-    pub fn holds(&self, deg: f64, slack: f64) -> bool {
-        let at = (deg - self.from).rem_euclid(360.0);
-        at <= self.sweep() + slack || at >= 360.0 - slack
+    /// Its lines, as segments in the target view's own coordinates, mm: what snapping finds on it.
+    pub fn segments(&self) -> Vec<(P2, P2)> {
+        segments(&self.drawing)
     }
 }
 
-/// The bends the underlay draws, each with the layer it is drawn on, in the project's millimetres and where it
-/// stands: the arcs as the drawing holds them, which [`lines`] gives as the line through the points along them.
-///
-/// A curved run of a stair is the one thing of a building a plan draws that has to be read as an arc and not as
-/// that line: how far out it is drawn is the radius the run is built to, and the centre it is drawn about is the
-/// centre the treads turn about. So it is read from the drawing itself.
-pub fn arcs(m: &Model, u: &Underlay) -> Vec<(String, Bend)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(String, Bend)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Arc { at, radius, from, to } = shape else { continue };
-            // Turned with the drawing: an arc placed turned is drawn between the angles that far round.
-            out.push((layer.name.clone(), Bend { at: place(*at), radius: *radius, from: from + u.angle, to: to + u.angle }));
-        }
-    }
-    out
-}
-
-/// The words the underlay writes, each with the layer it is written on, as the strokes our own lettering draws them
-/// with, in this project's millimetres. They are drawn and nothing else: [`lines`] leaves them out.
-pub fn words(m: &Model, u: &Underlay) -> Vec<(String, Vec<P2>)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(String, Vec<P2>)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Words { at, text, height, angle } = shape else { continue };
-            // Our lettering is drawn with y down, from the left of the line it stands on; a drawing has y up.
-            let (s, c) = angle.to_radians().sin_cos();
-            let turn = |x: f64, y: f64| place(P2(at.0 + x * c - y * s, at.1 + x * s + y * c));
-            for stroke in crate::font::strokes(text, 0.0, 0.0, *height as f32) {
-                out.push((layer.name.clone(), stroke.into_iter().map(|(x, y)| turn(f64::from(x), f64::from(-y))).collect()));
-            }
-        }
-    }
-    out
-}
-
-/// A compass rose the drawing draws: where its letter stands in the project, and which way its north points there,
-/// degrees clockwise from the project's north (the sheet's up, once the drawing is placed), as a location's angle to
-/// true north is measured. `lettering` says the letter was written along the arrow, so the way is the letter's own
-/// turn; otherwise it is the way from the middle of the rose to the tip of it nearest the letter.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rose {
-    pub at: P2,
-    pub north: f64,
-    pub lettering: bool,
-}
-
-/// How far round its letter a rose is looked for, in the letter's own heights: a rose is drawn a few times the size of
-/// the N it is marked with, so the same rule holds whatever size the drawing is drawn at.
-const ROSE_REACH: f64 = 8.0;
-
-/// How far the letter's turn and the drawn arrow may differ and still be the same way: past it, the letter was written
-/// level whatever way the rose was turned, and the arrow is what says north.
-const ROSE_AGREE: f64 = 20.0;
-
-/// Whether a word is the mark of north on a rose.
-fn says_north(text: &str) -> bool {
-    matches!(text.trim().to_uppercase().as_str(), "N" | "NORD" | "NORTH" | "NORTE" | "NORDEN")
-}
-
-/// The compass roses the drawing draws ([`Rose`]): each letter N (or NORD) with lines round it within
-/// [`ROSE_REACH`] of its height. Its lines are the ones on its own layer, or any where its layer draws none near it
-/// (a rose drawn as a block keeps its pieces' layers). A letter with nothing drawn round it is a word and no rose.
-pub fn roses(m: &Model, u: &Underlay) -> Vec<Rose> {
-    use crate::dxf::drawing::Shape;
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let shown = |name: &str| name != UNPLOTTED && !u.hidden.iter().any(|h| h == name);
-    // Each layer's ends of lines, in the drawing's own units: what a rose is drawn with.
-    let ends: Vec<(&str, Vec<P2>)> = drawing
-        .layers
-        .iter()
-        .filter(|l| shown(&l.name))
-        .map(|l| {
-            let mut pts = Vec::new();
-            for shape in &l.shapes {
-                match shape {
-                    Shape::Line([a, b]) => pts.extend([*a, *b]),
-                    Shape::Path { points, .. } => pts.extend(points.iter().copied()),
-                    _ => {}
-                }
-            }
-            (l.name.as_str(), pts)
-        })
-        .collect();
-    // Clockwise from up, of a way given counter-clockwise from east.
-    let clockwise = |ccw_from_east: f64| (90.0 - ccw_from_east).rem_euclid(360.0);
+/// The straight pieces of `d`'s lines, mm of its view: what a snap finds on an underlay. Hatching and lettering aren't snapped
+/// to.
+pub fn segments(d: &Drawing) -> Vec<(P2, P2)> {
     let mut out = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| shown(&l.name)) {
-        for shape in &layer.shapes {
-            let Shape::Words { at, text, height, angle } = shape else { continue };
-            if *height <= 0.0 || !says_north(text) {
-                continue;
-            }
-            // The middle of the letter: its point is the left of the line it stands on.
-            let (s, c) = angle.to_radians().sin_cos();
-            let wide = 0.35 * height * text.trim().chars().count() as f64;
-            let middle = P2(at.0 + wide * c - 0.5 * height * s, at.1 + wide * s + 0.5 * height * c);
-            let reach = ROSE_REACH * height;
-            let near = |pts: &[P2]| pts.iter().copied().filter(|p| p.dist(middle) <= reach).collect::<Vec<P2>>();
-            let own = ends.iter().find(|(n, _)| *n == layer.name).map(|(_, pts)| near(pts)).unwrap_or_default();
-            let pts = if own.len() >= 2 { own } else { ends.iter().flat_map(|(_, pts)| near(pts)).collect() };
-            if pts.len() < 2 {
-                continue;
-            }
-            let centre = P2(pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64, pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64);
-            let Some(tip) = pts.iter().copied().min_by(|a, b| a.dist(middle).total_cmp(&b.dist(middle))) else { continue };
-            if tip.dist(centre) < 1e-9 {
-                continue;
-            }
-            let drawn = clockwise((tip.1 - centre.1).atan2(tip.0 - centre.0).to_degrees() + u.angle);
-            let written = clockwise(angle + 90.0 + u.angle);
-            let apart = (drawn - written + 180.0).rem_euclid(360.0) - 180.0;
-            let lettering = apart.abs() <= ROSE_AGREE;
-            out.push(Rose { at: place(middle), north: if lettering { written } else { drawn }, lettering });
-        }
-    }
-    out
-}
-
-/// The points a survey measured, each with the layer it is drawn on and where it stands in the project: a plan draws
-/// a small cross at each of them. What height each stands at is not in the point; the drawing writes it beside it,
-/// which is what [`survey`] reads.
-pub fn marks(m: &Model, u: &Underlay) -> Vec<(String, P2)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(String, P2)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            if let crate::dxf::drawing::Shape::Point { at } = shape {
-                out.push((layer.name.clone(), place(*at)));
-            }
-        }
-    }
-    out
-}
-
-/// What the drawing writes inside `region` that is the name of what is drawn there: of the words written in it, the
-/// one written largest, and the lowest where two are written as large. A survey captions each sheet under it, in
-/// lettering taller than the names of the rooms inside the plan, so that caption is what the part is called; a part
-/// the survey captions nothing has no name of its own to take.
-pub fn caption(m: &Model, u: &Underlay, region: [P2; 2]) -> Option<String> {
-    let drawing = m.drawings.get(&u.path)?;
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let [sw, ne] = region;
-    let mut best: Option<(f64, f64, String)> = None;
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Words { at, text, height, .. } = shape else { continue };
-            let said = text.trim();
-            let at = place(*at);
-            if said.is_empty() || at.0 < sw.0 || at.0 > ne.0 || at.1 < sw.1 || at.1 > ne.1 {
-                continue;
-            }
-            let better = match &best {
-                None => true,
-                Some((tall, y, _)) => *height > *tall + 1e-9 || ((*height - *tall).abs() <= 1e-9 && at.1 < *y),
-            };
-            if better {
-                best = Some((*height, at.1, said.to_string()));
-            }
-        }
-    }
-    best.map(|(_, _, said)| said)
-}
-
-/// What a part captioned `caption` is, by the word a survey captions it with: `PIANTA` a plan, `PROSPETTO` an
-/// elevation, `SEZIONE` a section, `PARTICOLARE` or `DETTAGLIO` a construction detail, `PLANIMETRIA` the site plan,
-/// and their English words. The site plan is looked for first, because a survey captions it `PLANIMETRIA GENERALE -
-/// PIANTA COPERTURA` as often as not, and a detail before a section, which a detail is often drawn of. None where the
-/// caption says none of them.
-pub fn kind_from_caption(caption: &str) -> Option<crate::model::PartKind> {
-    use crate::model::PartKind;
-    let words = caption_words(caption);
-    let has = |any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
-    let site = has(&["PLANIMETRIA", "INQUADRAMENTO"]) || caption.to_uppercase().contains("SITE PLAN");
-    [
-        (site, PartKind::Site),
-        (has(&["PARTICOLARE", "PARTICOLARI", "DETTAGLIO", "DETTAGLI", "STRATIGRAFIA", "DETAIL", "DETAILS"]), PartKind::Detail),
-        (has(&["SEZIONE", "SEZIONI", "SECTION", "SECTIONS"]), PartKind::Section),
-        (has(&["PROSPETTO", "PROSPETTI", "ELEVATION", "ELEVATIONS"]), PartKind::Elevation),
-        (has(&["PIANTA", "PIANTE", "PLAN", "PLANS"]), PartKind::Plan),
-    ]
-    .into_iter()
-    .find_map(|(said, kind)| said.then_some(kind))
-}
-
-/// The level a plan captioned `caption` is the plan of: the one whose name's own words (`terra` of `Piano terra`, not
-/// the `piano` every level's name has) the caption says, whole words and not inside others (`SEMINTERRATO` holds
-/// `TERRA` and is no ground floor). Where two say as many of their words, or none says any, it is not said.
-pub fn level_from_caption(m: &Model, caption: &str) -> Option<crate::model::Id> {
-    const EVERY_LEVEL: [&str; 7] = ["PIANO", "LIVELLO", "LEVEL", "FLOOR", "STOREY", "STORY", "QUOTA"];
-    let said = caption_words(caption);
-    let mut best: Option<(usize, crate::model::Id)> = None;
-    let mut tied = false;
-    for (id, level) in m.levels() {
-        let own: Vec<String> = caption_words(&level.name).into_iter().filter(|w| !EVERY_LEVEL.contains(&w.as_str())).collect();
-        if own.is_empty() || !own.iter().all(|w| said.contains(w)) {
+    for (prim, part) in d.prims.iter().zip(&d.parts) {
+        let Prim::Line { pts, closed, .. } = prim else { continue };
+        if !matches!(part, Part::Projection | Part::Cut) {
             continue;
         }
-        match best {
-            Some((n, _)) if n > own.len() => {}
-            Some((n, _)) if n == own.len() => tied = true,
-            _ => (best, tied) = (Some((own.len(), id)), false),
+        let mm: Vec<P2> = pts.iter().map(|q| micron(d.view.mm(*q))).collect();
+        out.extend(mm.windows(2).map(|w| (w[0], w[1])));
+        if *closed
+            && mm.len() > 2
+            && let (Some(a), Some(b)) = (mm.last(), mm.first())
+        {
+            out.push((*a, *b));
         }
     }
-    best.filter(|_| !tied).map(|(_, id)| id)
+    out.retain(|(a, b)| a.dist(*b) > 1e-6 && a.is_finite() && b.is_finite());
+    out
 }
 
-/// The words of a caption, upper case, split wherever it is not a letter or a digit.
-fn caption_words(caption: &str) -> Vec<String> {
-    caption.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_uppercase).collect()
+fn micron(p: P2) -> P2 {
+    P2((p.0 * 1e3).round() / 1e3, (p.1 * 1e3).round() / 1e3)
 }
 
-/// A height an elevation writes on itself: what it says, in metres above whatever it is measured from, and where in
-/// the project the drawing writes it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mark {
-    pub says: f64,
-    pub at: P2,
-    /// How far out it is from where the others put it, in millimetres: 0 where they all agree.
-    pub out: f64,
+/// View `target`'s underlay through `view`, as [`draw_cancellable`] draws it.
+pub fn draw(m: &Model, target: impl Key, view: View) -> Option<Underlaid> {
+    draw_cancellable(m, None, target, view, &|| false).flatten()
 }
 
-/// What an elevation says about how high things are: the heights written on it, and the one number that turns the
-/// drawing into the project's.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Heights {
-    pub marks: Vec<Mark>,
-    /// Millimetres to add to a point's y in the project to get the height it stands at, as the drawing writes
-    /// heights: `height_mm = y + datum`. None where the drawing writes fewer than one height.
-    pub datum: Option<f64>,
-    /// The worst a mark is out of what the rest say, in millimetres.
-    pub worst: f64,
-}
-
-/// How far out of true a height written by hand may be and still be believed: a mark is written to the centimetre
-/// and its text is placed by eye against the line it measures, so a couple of centimetres is nothing and a tenth of
-/// a metre is another storey's mark read as this one's.
-pub const HEIGHTS_AGREE: f64 = 50.0;
-
-/// What a word says as a height, or none: a height is written in metres with its decimals \u{2014} `69.80`, `+3.20`,
-/// `70,10` \u{2014} so a word with no decimal point is a door's number or a room's and no height at all.
-fn height_said(text: &str) -> Option<f64> {
-    let said = text.trim().replace(',', ".");
-    let (whole, fraction) = said.split_once('.')?;
-    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    let whole = whole.strip_prefix(['+', '-']).unwrap_or(whole);
-    if !digits(whole) || !digits(fraction) || fraction.len() > 3 {
-        return None;
-    }
-    said.parse().ok()
-}
-
-/// One point a survey measured: where it stands in the project, the height the drawing writes beside it in
-/// millimetres as the drawing writes them, and how far from the point that height is written.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Measured {
-    pub at: P2,
-    pub height: f64,
-    pub away: f64,
-}
-
-/// What a survey measured inside a region: the points it wrote a height beside, and what was left over at each end
-/// of the pairing — points with no height written near them, and heights written near no point.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Survey {
-    pub spots: Vec<Measured>,
-    pub without: usize,
-    pub spare: usize,
-}
-
-/// How far from a point a height may be written and still be that point's, counted in the height of the lettering it
-/// is written in: a surveyor writes the quota beside the mark, a line or two of text away, and one written further
-/// off than this belongs to another mark. Counting it in the lettering is what makes it the same rule whatever the
-/// drawing is drawn at.
-pub const QUOTA_REACH: f64 = 8.0;
-
-/// The layer AutoCAD never plots, and so neither does this: it holds the points a dimension is defined by, which are
-/// no part of the drawing and are not points a survey measured.
-const UNPLOTTED: &str = "DEFPOINTS";
-
-/// What a survey measured inside `region`: each point it marks, with the height written nearest it.
-///
-/// A plan of the land is drawn the surveyor's way: a marker where the instrument read, and the height written beside
-/// it in metres. Neither says anything about the other, so the two are paired by nothing but how close they stand —
-/// closest pair first, each point taking one height and each height going to one point, and none of them reaching
-/// further than [`QUOTA_REACH`] times the lettering it is written in. What is left at either end is counted and said,
-/// because a point with no height is a point this reading cannot place, and a height with no point is a figure that
-/// was written for something else.
-pub fn survey(m: &Model, u: &Underlay, region: [P2; 2]) -> Survey {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Survey::default() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let [sw, ne] = region;
-    let within = |p: P2| p.0 >= sw.0 && p.0 <= ne.0 && p.1 >= sw.1 && p.1 <= ne.1;
-    let mut points: Vec<P2> = Vec::new();
-    // Each height written in the region: where it is written, what it says in millimetres, and how far it may
-    // reach, which is the lettering it is written in.
-    let mut written: Vec<(P2, f64, f64)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| l.name != UNPLOTTED && !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            match shape {
-                crate::dxf::drawing::Shape::Point { at } if within(place(*at)) => points.push(place(*at)),
-                crate::dxf::drawing::Shape::Words { at, text, height, .. } if *height > 0.0 && within(place(*at)) => {
-                    if let Some(says) = height_said(text) {
-                        written.push((place(*at), says * 1000.0, height * QUOTA_REACH));
+/// View `target`'s underlay through `view` (the target's own framing), none when it shows none; the outer none when
+/// `cancelled`. A section's or an elevation's is drawn from `work`, when it is the model's (else from work made here).
+pub fn draw_cancellable(
+    m: &Model,
+    work: Option<&render::SectionWork>,
+    target: impl Key,
+    view: View,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Option<Underlaid>> {
+    let Some(u) = shown(m, target) else { return Some(None) };
+    let Some(source) = m.elements.id(u.view) else { return Some(None) };
+    let Some(through) = source_view(m, target, u, view) else { return Some(None) };
+    let (raw, picture) = match kind(m, source) {
+        Some(Kind::Plan) => (render::draw(m, source, through), None),
+        Some(Kind::Section) => {
+            // A section draws square to its own axes: drawn so, over a square that still covers the view once turned, then
+            // turned.
+            let turn = through.angle;
+            let side = if turn == 0.0 {
+                None
+            } else {
+                let (w, h) = (f64::from(view.width), f64::from(view.height));
+                Some(((w * w + h * h).sqrt().ceil() as u32).clamp(1, MAX_SIDE))
+            };
+            let upright = match side {
+                Some(s) => View { angle: 0.0, width: s, height: s, ..through },
+                None => View { angle: 0.0, ..through },
+            };
+            let fresh;
+            let work = match work {
+                Some(w) => w,
+                None => {
+                    fresh = render::SectionWork::new_deferred_cancellable(m, cancelled)?;
+                    &fresh
+                }
+            };
+            let overlay = render::SectionOverlay::new_cancellable(m, work, source, upright, cancelled)?;
+            let picture = render::section_picture_cancellable(m, work, source, upright, &[], cancelled);
+            if cancelled() {
+                return None;
+            }
+            let drawing = overlay.draw_cancellable(m, picture.as_ref(), cancelled)?;
+            let shift =
+                ((f64::from(view.width) - f64::from(upright.width)) / 2.0, (f64::from(view.height) - f64::from(upright.height)) / 2.0);
+            let mid = (f64::from(upright.width) / 2.0, f64::from(upright.height) / 2.0);
+            let to_view = |(x, y): (f32, f32)| {
+                let (dx, dy) = (f64::from(x) - mid.0, f64::from(y) - mid.1);
+                let (sin, cos) = turn.to_radians().sin_cos();
+                let (rx, ry) = (dx * cos + dy * sin, -dx * sin + dy * cos);
+                ((mid.0 + shift.0 + rx) as f32, (mid.1 + shift.1 + ry) as f32)
+            };
+            let mut d = Drawing::new(view);
+            for (((prim, owner), part), pen) in drawing.prims.into_iter().zip(drawing.owners).zip(drawing.parts).zip(drawing.pens) {
+                let mut prim = prim;
+                if matches!(prim, Prim::Image { .. }) {
+                    continue;
+                }
+                if let Prim::Text { frame, .. } = &mut prim {
+                    frame.at = to_view(frame.at);
+                    frame.angle -= turn.to_radians() as f32;
+                }
+                for p in prim.paint_mut() {
+                    match p {
+                        Prim::Fill { rings, .. } => rings.iter_mut().flatten().for_each(|p| *p = to_view(*p)),
+                        Prim::Line { pts, .. } => pts.iter_mut().for_each(|p| *p = to_view(*p)),
+                        _ => {}
                     }
                 }
-                _ => {}
+                d.prims.push(prim);
+                d.owners.push(owner);
+                d.parts.push(part);
+                d.pens.push(pen);
             }
+            let picture = picture.map(|p| {
+                let tinted = tint(&p, u.rgb());
+                if turn == 0.0 { ((0.0, 0.0), tinted) } else { turned(&tinted, turn, view) }
+            });
+            (d, picture)
         }
-    }
-    // Every pair that could be, closest first: a point and a height are each other's once neither is taken.
-    let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
-    for (i, p) in points.iter().enumerate() {
-        for (k, (at, _, reach)) in written.iter().enumerate() {
-            let away = p.dist(*at);
-            if away <= *reach {
-                pairs.push((away, i, k));
-            }
-        }
-    }
-    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut spots: Vec<Option<Measured>> = vec![None; points.len()];
-    let mut taken = vec![false; written.len()];
-    for (away, i, k) in pairs {
-        if spots.get(i).is_some_and(Option::is_none) && !taken[k] {
-            spots[i] = Some(Measured { at: points[i], height: written[k].1, away });
-            taken[k] = true;
-        }
-    }
-    let without = spots.iter().filter(|s| s.is_none()).count();
-    Survey { spots: spots.into_iter().flatten().collect(), without, spare: taken.iter().filter(|t| !**t).count() }
-}
-
-/// The heights the drawing writes inside `region`, held against one another. An elevation marks the heights it is
-/// drawn to in metres against the lines it measures, so every mark in it should put the datum in the same place; one
-/// that does not is a mark read as something it is not, or a drawing not drawn to its own heights, and the answer
-/// says which mark and by how much rather than averaging the trouble away.
-pub fn heights(m: &Model, u: &Underlay, region: [P2; 2]) -> Heights {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Heights::default() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let [sw, ne] = region;
-    let mut marks: Vec<Mark> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Words { at, text, .. } = shape else { continue };
-            let at = place(*at);
-            if at.0 < sw.0 || at.0 > ne.0 || at.1 < sw.1 || at.1 > ne.1 {
-                continue;
-            }
-            if let Some(says) = height_said(text) {
-                marks.push(Mark { says, at, out: 0.0 });
-            }
-        }
-    }
-    marks.sort_by(|a, b| a.says.total_cmp(&b.says));
-    // Each mark puts the datum somewhere; where they agree it is theirs, and the middle one of them is taken rather
-    // than the average, which one mark read wrong would drag off on its own.
-    let mut datums: Vec<f64> = marks.iter().map(|mark| mark.says * 1000.0 - mark.at.1).collect();
-    datums.sort_by(f64::total_cmp);
-    let datum = datums.get(datums.len() / 2).copied();
-    let mut worst = 0.0f64;
-    if let Some(datum) = datum {
-        for mark in &mut marks {
-            mark.out = (mark.says * 1000.0 - mark.at.1 - datum).abs();
-            worst = worst.max(mark.out);
-        }
-    }
-    Heights { marks, datum, worst }
-}
-
-/// A height a drawing draws a line across at: in a section, a floor, a ceiling, the ground; in an elevation, the
-/// eaves and the top of a plinth. What makes one is how much is drawn at it, which is why `span` is reported and
-/// not thrown away — a floor runs the width of the building and a window sill runs the width of a window.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Course {
-    /// Where it is in the project, in millimetres.
-    pub y: f64,
-    /// What height that is, as the drawing writes heights, where its marks said: `y + datum`, in millimetres.
-    pub height: Option<f64>,
-    /// How much line is drawn at it, in millimetres, taking every piece together.
-    pub span: f64,
-    /// How far it reaches, left and right, in the project's millimetres: where the pieces drawn at it begin and end.
-    pub from: f64,
-    pub to: f64,
-}
-
-impl Course {
-    /// How wide it is drawn, from where it begins to where it ends.
-    pub fn width(&self) -> f64 {
-        self.to - self.from
-    }
-
-    /// The middle of that.
-    pub fn middle(&self) -> f64 {
-        (self.from + self.to) / 2.0
-    }
-}
-
-/// How far from level a line may be drawn and still be one: a drawing's floors are drawn flat, and a millimetre over
-/// a run is the rounding of the file and nothing else.
-const COURSE_FLAT: f64 = 1.0;
-
-/// How near two lines must be to be drawn at the same height: a floor drawn in two pieces is one height, and two
-/// floors are never a centimetre apart.
-const COURSE_SAME: f64 = 10.0;
-
-/// The shortest line that is a height of its own and not a tick, a hatch's stroke or a symbol's edge.
-const COURSE_SHORTEST: f64 = 500.0;
-
-/// The heights the drawing draws across inside `region`, the most drawn first and at most `most` of them, each with
-/// what height it is where `datum` says. A section says the heights it is drawn to twice over: in the marks it
-/// writes, which [`heights`] reads, and in the lines it draws, which are the floors themselves and are marked only
-/// where the draughtsman thought to.
-pub fn courses(m: &Model, u: &Underlay, region: [P2; 2], datum: Option<f64>, most: usize) -> Vec<Course> {
-    let mut found = gathered(flat(m, u, region, COURSE_SHORTEST), datum);
-    // The most drawn first, so that what is kept of them is the floors and not the sills; and then in order of
-    // height again, as a drawing is read from the ground up.
-    found.sort_by(|a, b| b.span.total_cmp(&a.span));
-    found.truncate(most);
-    found.sort_by(|a, b| a.y.total_cmp(&b.y));
-    found
-}
-
-/// The shortest piece of a line that is drawn at all: shorter than this and it is the rounding of the file.
-const DRAWN_SHORTEST: f64 = 1.0;
-
-/// How far apart two pieces of one line may be drawn and still be one line: a drawing breaks a line where something
-/// crosses it, and a mullion, a down-pipe and a shutter's hinge are no wider than this.
-const DRAWN_GAP: f64 = 100.0;
-
-/// Every line the drawing draws level inside `region`, the lowest first, each as the one stretch it covers: the
-/// pieces drawn at one height that touch, or all but touch, are one line, and two pieces of that height with the
-/// width of a window between them are two. That is what tells an opening's sill from the facade's own lines, which
-/// is the whole use of it: the floor, the eaves and a string course run the width of the building, and a sill runs
-/// the width of its opening. Unlike [`courses`], which gathers a height's pieces wherever in the region they are
-/// drawn, because a floor drawn across two wings is one floor.
-pub fn drawn_lines(m: &Model, u: &Underlay, region: [P2; 2], datum: Option<f64>) -> Vec<Course> {
-    let mut by_height: std::collections::BTreeMap<i64, Vec<(f64, f64, f64)>> = std::collections::BTreeMap::new();
-    for (y, left, right) in flat(m, u, region, DRAWN_SHORTEST) {
-        by_height.entry((y / COURSE_SAME).round() as i64).or_default().push((y, left, right));
-    }
-    let mut out: Vec<Course> = Vec::new();
-    for pieces in by_height.values_mut() {
-        pieces.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut held: Option<Course> = None;
-        for (y, left, right) in pieces.iter() {
-            match &mut held {
-                // Still the same line where this piece begins before the last one ended, or hard after it.
-                Some(line) if *left <= line.to + DRAWN_GAP => {
-                    // What this piece adds to the line, which for a piece drawn over it again is nothing.
-                    line.span += (right - left.max(line.to)).max(0.0);
-                    line.to = line.to.max(*right);
-                }
-                _ => {
-                    out.extend(held.take());
-                    held = Some(Course { y: *y, height: datum.map(|d| y + d), span: right - left, from: *left, to: *right });
-                }
-            }
-        }
-        out.extend(held);
-    }
-    out.sort_by(|a, b| a.y.total_cmp(&b.y));
-    out
-}
-
-/// How far a line's width may differ from the opening's and still be that opening's: a tenth of it, and never less
-/// than [`DRAWN_LEAST`]. The elevation draws the frame a little wider than the hole the plan draws and the opening
-/// itself a little narrower, and farther out than that is another opening of the facade — a dormer above the eaves,
-/// a door beside a window.
-const DRAWN_WIDE: f64 = 0.1;
-const DRAWN_LEAST: f64 = 100.0;
-
-/// The lines of `lines` that are the opening the plan puts between `from` and `to` of this part's own x, the lowest
-/// first: its sill is the first of them and its head the last. An opening is matched by its width and by where it
-/// stands, within `slack` of where the plan puts it, because the two points an elevation stands by are picked off
-/// the drawing by eye and a facade's openings are drawn where the facade is, not where the picking was; `slack` is
-/// no wider than the gap to the next opening, or the next opening is what is read. `between` is the two heights the
-/// opening stands between, where they are known: an elevation draws every storey of the facade, and a dormer's
-/// window is no window of the ground floor's plan.
-pub fn opening(lines: &[Course], from: f64, to: f64, slack: f64, between: Option<(f64, f64)>) -> Vec<Course> {
-    let (x0, x1) = (from.min(to), from.max(to));
-    let (wide, mid) = (x1 - x0, (x0 + x1) / 2.0);
-    if !wide.is_finite() || wide <= 0.0 || !slack.is_finite() || slack < 0.0 {
-        return Vec::new();
-    }
-    let out = (wide * DRAWN_WIDE).max(DRAWN_LEAST);
-    lines
-        .iter()
-        .filter(|line| (line.width() - wide).abs() <= out && (line.middle() - mid).abs() <= slack)
-        .filter(|line| match (between, line.height) {
-            (Some((low, high)), Some(height)) => height >= low && height <= high,
-            (Some(_), None) => false,
-            (None, _) => true,
-        })
-        .copied()
-        .collect()
-}
-
-/// A line a drawing draws at a slope: in an elevation, the rake of a gable and the hip of a roof; lower down, a
-/// ramp, a stair or the fall of the ground. What makes one a roof's is how steeply it rises and where its foot
-/// stands, so both ends are reported and neither is thrown away.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Slant {
-    /// Its lower end, where it is in the project, in millimetres.
-    pub foot: P2,
-    /// And its upper end.
-    pub head: P2,
-    /// How steeply it rises, in degrees up from level: from 0 to 90, whichever way it leans.
-    pub rise: f64,
-    /// Which way it leans: true where it rises toward the drawing's own east.
-    pub east: bool,
-    /// How far it runs across, from its foot to its head, in millimetres.
-    pub run: f64,
-    /// What heights its two ends stand at, as the drawing writes heights: `y + datum`.
-    pub low: Option<f64>,
-    pub high: Option<f64>,
-}
-
-/// The shortest a slope may run across and be a line of the building: shorter than this and it is a hatch's
-/// stroke, an arrowhead, the corner of a symbol or the kink in a line drawn by hand.
-const SLANT_SHORTEST: f64 = 500.0;
-
-/// How near two pieces must be drawn to be pieces of one slope: the same lean to within half a degree, and the
-/// line the two of them lie on passing within 20 mm of the same place.
-const SLANT_SAME_RISE: f64 = 0.5;
-const SLANT_SAME_LINE: f64 = 20.0;
-
-/// Every line the drawing draws at a slope inside `region`, the lowest foot first: the pieces that lie along one
-/// line are one slope, as a rake broken where a down-pipe crosses it is one rake, and two parallel slopes stay
-/// two. A roof says its pitch here and nowhere else: a plan draws it flat and the heights an elevation writes are
-/// written against its level lines, while the rake of a gable and the hip of a hipped end are drawn at the angle
-/// they really rise at.
-pub fn slopes(m: &Model, u: &Underlay, region: [P2; 2], datum: Option<f64>) -> Vec<Slant> {
-    let [sw, ne] = region;
-    let inside = |p: P2| p.0 >= sw.0 && p.0 <= ne.0 && p.1 >= sw.1 && p.1 <= ne.1;
-    let mut by_line: std::collections::BTreeMap<(i64, i64), Vec<(P2, P2)>> = std::collections::BTreeMap::new();
-    for (_, points, closed) in lines_by_layer(m, u) {
-        let close = match (closed, points.len() > 2, points.first(), points.last()) {
-            (true, true, Some(a), Some(b)) => Some((*b, *a)),
-            _ => None,
-        };
-        let runs = points
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some((*a, *b)),
-                _ => None,
-            })
-            .chain(close);
-        for (a, b) in runs {
-            let (foot, head) = if a.1 <= b.1 { (a, b) } else { (b, a) };
-            let (run, rise) = ((head.0 - foot.0).abs(), head.1 - foot.1);
-            if !inside(a) || !inside(b) || !run.is_finite() || !rise.is_finite() {
-                continue;
-            }
-            // Drawn level it is a course and not a slope, and drawn shorter than this it is no line of the
-            // building at all.
-            if rise <= COURSE_FLAT || run < SLANT_SHORTEST {
-                continue;
-            }
-            // Which way it leans is part of what makes it one line, so that the two rakes of a gable, drawn at
-            // the one angle, stay the two they are.
-            let lean = rise.atan2(head.0 - foot.0).to_degrees();
-            // And how far from the region's corner the line the piece lies on passes, so that the pieces of one
-            // line gather and two slopes drawn parallel do not.
-            let d = foot - sw;
-            let away = ((head.0 - foot.0) * d.1 - rise * d.0) / rise.hypot(run);
-            let key = ((lean / SLANT_SAME_RISE).round() as i64, (away / SLANT_SAME_LINE).round() as i64);
-            by_line.entry(key).or_default().push((foot, head));
-        }
-    }
-    let mut out: Vec<Slant> = by_line
-        .values()
-        .filter_map(|pieces| {
-            let foot = pieces.iter().map(|(foot, _)| *foot).reduce(|a, b| if b.1 < a.1 { b } else { a })?;
-            let head = pieces.iter().map(|(_, head)| *head).reduce(|a, b| if b.1 > a.1 { b } else { a })?;
-            let (run, rise) = ((head.0 - foot.0).abs(), head.1 - foot.1);
-            (run >= SLANT_SHORTEST && rise > COURSE_FLAT).then_some(Slant {
-                foot,
-                head,
-                rise: rise.atan2(run).to_degrees(),
-                east: head.0 > foot.0,
-                run,
-                low: datum.map(|d| foot.1 + d),
-                high: datum.map(|d| head.1 + d),
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.foot.1.total_cmp(&b.foot.1).then(a.foot.0.total_cmp(&b.foot.0)));
-    out
-}
-
-/// Every level run the drawing draws inside `region` that is at least `shortest` long: how high it is, and where it
-/// begins and ends. The pieces themselves, as they are drawn; what is made of them is [`courses`], the heights of
-/// the building, and [`drawn_lines`], the lines themselves.
-fn flat(m: &Model, u: &Underlay, region: [P2; 2], shortest: f64) -> Vec<(f64, f64, f64)> {
-    let [sw, ne] = region;
-    let inside = |p: P2| p.0 >= sw.0 && p.0 <= ne.0 && p.1 >= sw.1 && p.1 <= ne.1;
-    let mut out: Vec<(f64, f64, f64)> = Vec::new();
-    for (_, points, closed) in lines_by_layer(m, u) {
-        let close = match (closed, points.len() > 2, points.first(), points.last()) {
-            (true, true, Some(a), Some(b)) => Some((*b, *a)),
-            _ => None,
-        };
-        let runs = points
-            .windows(2)
-            .filter_map(|w| match w {
-                [a, b] => Some((*a, *b)),
-                _ => None,
-            })
-            .chain(close);
-        for (a, b) in runs {
-            let len = (b.0 - a.0).abs();
-            if !inside(a) || !inside(b) || (a.1 - b.1).abs() > COURSE_FLAT || len < shortest || !len.is_finite() {
-                continue;
-            }
-            out.push(((a.1 + b.1) / 2.0, a.0.min(b.0), a.0.max(b.0)));
-        }
-    }
-    out
-}
-
-/// The runs gathered by the height they are drawn at, the lowest first: a floor drawn in two pieces is one height,
-/// and two floors are never a centimetre apart.
-fn gathered(runs: Vec<(f64, f64, f64)>, datum: Option<f64>) -> Vec<Course> {
-    let mut at: std::collections::BTreeMap<i64, (f64, f64, f64, f64)> = std::collections::BTreeMap::new();
-    for (y, left, right) in runs {
-        let key = (y / COURSE_SAME).round() as i64;
-        let held = at.entry(key).or_insert((y, 0.0, left, right));
-        held.1 += right - left;
-        held.2 = held.2.min(left);
-        held.3 = held.3.max(right);
-    }
-    let mut found: Vec<Course> =
-        at.values().map(|(y, span, from, to)| Course { y: *y, height: datum.map(|d| y + d), span: *span, from: *from, to: *to }).collect();
-    found.sort_by(|a, b| a.y.total_cmp(&b.y));
-    found
-}
-
-/// The measurements the underlay writes, each with the layer it is written on, as the strokes they are drawn with, in
-/// this project's millimetres: the two lines that take the measurement out from the points it was taken between, the
-/// line it is written along, a tick at each end of that line, and the figure itself in our own lettering.
-///
-/// A survey's dimensions are drawn in our own style, as its words are drawn in our own lettering: what is read of a
-/// dimension is what it measures and what it says, and the picture a CAD drew it as is the CAD's. Where the drawing
-/// does not say how tall the figure is written, the lines of the measurement are drawn and the figure is not. They are
-/// drawn and nothing else: [`lines`] leaves them out.
-pub fn measures(m: &Model, u: &Underlay) -> Vec<(String, Vec<P2>)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(String, Vec<P2>)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Measure { from, to, line, text, height } = shape else { continue };
-            let height = *height;
-            let mut stroke = |points: [P2; 2]| out.push((layer.name.clone(), points.into_iter().map(place).collect()));
-            stroke([*from, line[0]]);
-            stroke([*to, line[1]]);
-            stroke([line[0], line[1]]);
-            let (dx, dy) = (line[1].0 - line[0].0, line[1].1 - line[0].1);
-            let len = dx.hypot(dy);
-            if len <= 0.0 || height <= 0.0 {
-                continue;
-            }
-            let along = P2(dx / len, dy / len);
-            // Which side of the line the figure is written on: the side away from the points it was measured between.
-            let off = P2(line[0].0 - from.0, line[0].1 - from.1);
-            let gap = off.0.hypot(off.1);
-            let side = match gap > 0.0 {
-                true => P2(off.0 / gap, off.1 / gap),
-                false => P2(-along.1, along.0),
-            };
-            // A tick where the measurement ends, slanted across the line as a drawing of a building slants one.
-            let tick = height / 4.0;
-            let slant = P2((along.0 + side.0) * tick, (along.1 + side.1) * tick);
-            for p in [line[0], line[1]] {
-                stroke([P2(p.0 - slant.0, p.1 - slant.1), P2(p.0 + slant.0, p.1 + slant.1)]);
-            }
-            if text.is_empty() {
-                continue;
-            }
-            // The figure reads the right way up whichever way the line runs, and stands a quarter of its own height
-            // clear of it, which puts the middle of it three quarters out: where a CAD writes it.
-            let read = match along.0 > 0.0 || (along.0 == 0.0 && along.1 > 0.0) {
-                true => along,
-                false => P2(-along.0, -along.1),
-            };
-            let up = P2(-read.1, read.0);
-            let wide = f64::from(crate::font::width(text, height as f32));
-            let mid = P2((line[0].0 + line[1].0) / 2.0, (line[0].1 + line[1].1) / 2.0);
-            let base = P2(
-                mid.0 + side.0 * height * 0.75 - read.0 * wide / 2.0 - up.0 * height / 2.0,
-                mid.1 + side.1 * height * 0.75 - read.1 * wide / 2.0 - up.1 * height / 2.0,
-            );
-            // Our lettering is drawn with y down, from the left of the line it stands on; a drawing has y up.
-            for drawn in crate::font::strokes(text, 0.0, 0.0, height as f32) {
-                let points: Vec<P2> = drawn
-                    .into_iter()
-                    .map(|(x, y)| {
-                        let (x, y) = (f64::from(x), f64::from(y));
-                        place(P2(base.0 + read.0 * x - up.0 * y, base.1 + read.1 * x - up.1 * y))
-                    })
-                    .collect();
-                out.push((layer.name.clone(), points));
-            }
-        }
-    }
-    out
-}
-
-/// The areas the underlay fills, each with the layer it is filled on, the ring it fills, whether it is filled solid
-/// and the families of lines its pattern is drawn with, in this project's millimetres. One for every area a hatch
-/// fills, so a hatch that fills two stands twice. They are drawn and nothing else: [`lines`] leaves them out.
-pub fn fills(m: &Model, u: &Underlay) -> Vec<(String, Vec<P2>, bool, Vec<crate::dxf::Ruling>)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Fill { solid, rings, rulings, .. } = shape else { continue };
-            // The underlay is turned as a whole, so the pattern turns with it.
-            let turned: Vec<crate::dxf::Ruling> =
-                rulings.iter().map(|r| crate::dxf::Ruling { angle: r.angle + u.angle, ..r.clone() }).collect();
-            for ring in rings {
-                out.push((layer.name.clone(), ring.iter().map(|p| place(*p)).collect(), *solid, turned.clone()));
-            }
-        }
-    }
-    out
-}
-
-/// What the underlay says, and where: the middle of each word, how tall it is, and what it reads, in this project's
-/// millimetres. The middle of a word and not its start, because that is the point of it that stands in the room it
-/// names: a long name written across a small room begins outside it.
-pub fn said(m: &Model, u: &Underlay) -> Vec<(P2, f64, String)> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    let (sin, cos) = u.angle.to_radians().sin_cos();
-    let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
-    let mut out: Vec<(P2, f64, String)> = Vec::new();
-    for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
-        for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Words { at, text, height, angle } = shape else { continue };
-            let (s, c) = angle.to_radians().sin_cos();
-            let (x, y) = (f64::from(crate::font::width(text, *height as f32)) / 2.0, height / 2.0);
-            out.push((place(P2(at.0 + x * c - y * s, at.1 + x * s + y * c)), *height, text.clone()));
-        }
-    }
-    out
-}
-
-/// What a layer's own name says it is of the project's history. A survey says it in words (`Stato di fatto`,
-/// `Demolizioni`, `Progetto`) and, in Italy, in colours — a drawing is read with yellow for what comes down and red for
-/// what goes up, and the layers are often named after them. A name that says nothing is `None`, and a layer that says
-/// nothing stands in every phase, as the drawing does.
-///
-/// A long word is looked for inside a name, because `demolizioni` and `da demolire` are the same word to a reader; a
-/// short one has to be the whole of a word in it, because `red` lies inside `arredi` and `new` inside `newel`, and a
-/// layer of furniture is not a layer of new work.
-pub fn says(layer: &str) -> Option<crate::phasing::Status> {
-    let name = layer.trim().to_lowercase();
-    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let said = |word: &str| match word.chars().count() >= 6 {
-        true => name.contains(word),
-        false => words.contains(&word),
+        None => return Some(None),
     };
-    // `Demolished` is looked for first: `stato di fatto da demolire` is a demolition, and so is `existing to be
-    // demolished`.
-    const WORDS: [(crate::phasing::Status, &[&str]); 3] = [
-        (crate::phasing::Status::Demolished, &["demoli", "rimozion", "giallo", "yellow", "demolish", "demolition", "remove", "strip"]),
-        (crate::phasing::Status::New, &["progetto", "nuovo", "nuove", "costruire", "rosso", "red", "new", "proposed", "proposal"]),
-        (crate::phasing::Status::Existing, &["stato di fatto", "esistente", "rilievo", "existing", "survey", "built"]),
-    ];
-    WORDS.iter().find(|(_, words)| words.iter().any(|w| said(w))).map(|(status, _)| *status)
-}
-
-/// The phases a status stands for in `m`: what a layer of it is built in, and what it is taken down in. The project's
-/// first phase is what is there already and its last is what is being built, which is what a survey's two layers mean.
-pub fn phases_of(m: &Model, status: crate::phasing::Status) -> (Option<String>, Option<String>) {
-    let first = m.phases.first().cloned();
-    let last = m.phases.last().cloned();
-    match status {
-        crate::phasing::Status::Existing => (first, None),
-        crate::phasing::Status::Demolished => (first, last),
-        crate::phasing::Status::New => (last, None),
-        crate::phasing::Status::Temporary => (last.clone(), last),
-    }
-}
-
-/// What every layer of the drawing `u` reads is, where its name says: the phases to give it, ready for the user to
-/// change. A drawing that is not loaded says nothing.
-pub fn read_phases(m: &Model, u: &Underlay) -> Vec<crate::model::LayerPhase> {
-    let Some(drawing) = m.drawings.get(&u.path) else { return Vec::new() };
-    drawing
-        .layers
-        .iter()
-        .filter_map(|l| {
-            let (created, demolished) = phases_of(m, says(&l.name)?);
-            Some(crate::model::LayerPhase { layer: l.name.clone(), created, demolished })
-        })
-        .collect()
-}
-
-/// What the layers a wall's two faces are drawn on make of the wall: the phases they agree on. A wall is not in two
-/// moments of a project's history, so layers that disagree give nothing and are reported; a layer that says nothing
-/// leaves the other to speak, and two that say nothing leave the wall in the project's first phase, as anything
-/// unsaid is.
-#[allow(clippy::type_complexity)]
-pub fn phase_across<'a>(
-    u: &'a Underlay,
-    a: &str,
-    b: &str,
-) -> Result<Option<&'a crate::model::LayerPhase>, (&'a crate::model::LayerPhase, &'a crate::model::LayerPhase)> {
-    let of = |name: &str| u.phases.iter().find(|l| l.layer == name);
-    match (of(a), of(b)) {
-        (Some(x), Some(y)) if x.created == y.created && x.demolished == y.demolished => Ok(Some(x)),
-        (Some(x), Some(y)) => Err((x, y)),
-        (Some(x), None) | (None, Some(x)) => Ok(Some(x)),
-        (None, None) => Ok(None),
-    }
-}
-
-/// What layer `layer` of `u` is in the phase at `at` in the project's order; none when it isn't there: built after it,
-/// or taken down before it. A layer the underlay says nothing about is there in every phase.
-pub fn status(m: &Model, u: &Underlay, layer: &str, at: usize) -> Option<crate::phasing::Status> {
-    let Some(l) = u.phases.iter().find(|l| l.layer == layer) else { return Some(crate::phasing::Status::Existing) };
-    let created = l.created.as_deref().and_then(|n| crate::phasing::index(m, n)).unwrap_or(0);
-    let demolished = l.demolished.as_deref().and_then(|n| crate::phasing::index(m, n));
-    if created > at {
+    if cancelled() {
         return None;
     }
-    match demolished {
-        Some(d) if d < at => None,
-        Some(d) if d == at => Some(if created == at { crate::phasing::Status::Temporary } else { crate::phasing::Status::Demolished }),
-        _ => Some(if created == at { crate::phasing::Status::New } else { crate::phasing::Status::Existing }),
-    }
+    let mut drawing = restyle(m, u, raw, view);
+    drawing = cropped_to(m, target, drawing);
+    Some(Some(Underlaid { drawing, picture, front: u.front }))
 }
 
-/// The box an underlay's lines lie in, mm: what a view needs to fit one. None where it draws nothing.
-pub fn extent(m: &Model, u: &Underlay) -> Option<[P2; 2]> {
-    let mut found: Option<[P2; 2]> = None;
-    for p in lines(m, u).iter().flat_map(|(points, _)| points.clone()) {
-        found = Some(match found {
-            None => [p, p],
-            Some([lo, hi]) => [P2(lo.0.min(p.0), lo.1.min(p.1)), P2(hi.0.max(p.0), hi.1.max(p.1))],
-        });
+/// What of `raw` an underlay shows, in its colour, owned by nothing (so never picked), through `view`.
+fn restyle(m: &Model, u: &Underlay, raw: Drawing, view: View) -> Drawing {
+    let ink = u.rgb();
+    let wash = |c: u8| (f64::from(c) + (255.0 - f64::from(c)) * WASH).round() as u8;
+    let fill = Rgb(wash(ink.0), wash(ink.1), wash(ink.2));
+    let annotation = |id: Option<Id>| {
+        id.and_then(|id| m.elements.get(id)).is_some_and(|e| {
+            let c = e.category();
+            graphics::ANNOTATION.contains(&c) || matches!(c, "detailgroup" | "repeatingdetail" | "viewport")
+        })
+    };
+    let mut d = Drawing::new(view);
+    for ((prim, owner), part) in raw.prims.into_iter().zip(raw.owners).zip(raw.parts) {
+        let text = part == Part::Text;
+        if u.hide_annotation && (text || annotation(owner)) {
+            continue;
+        }
+        let pattern = matches!(part, Part::Pattern | Part::LinePattern);
+        let prim = match prim {
+            Prim::Text { frame, layout, mut fallback } => {
+                for p in &mut fallback {
+                    if let Prim::Fill { color, .. } | Prim::Line { color, .. } = p {
+                        *color = ink;
+                    }
+                }
+                Prim::Text { frame, layout, fallback }
+            }
+            Prim::Fill { rings, .. } if text => Prim::Fill { rings, color: ink },
+            Prim::Fill { rings, .. } if u.fills && pattern => Prim::Fill { rings, color: fill },
+            Prim::Fill { rings, .. } if u.fills => Prim::Fill { rings, color: fill },
+            Prim::Fill { .. } => continue,
+            Prim::Line { .. } if pattern && !u.fills => continue,
+            Prim::Line { pts, width, dash, closed, .. } => Prim::Line { pts, width, color: if pattern { fill } else { ink }, dash, closed },
+            // A scan's picture: what it shows is the scan's, not the view's.
+            Prim::Image { .. } => continue,
+        };
+        d.prims.push(prim);
+        d.owners.push(None);
+        d.parts.push(part);
+        d.pens.push(None);
     }
-    found
+    d
+}
+
+/// `d` cut to the crop region of view `target`, when it is cropped and squarely on screen: an underlay shows only what the
+/// view does.
+fn cropped_to(m: &Model, target: impl Key, d: Drawing) -> Drawing {
+    let Some([lo, hi]) = (match kind(m, target) {
+        Some(Kind::Plan) => m.shown_crop(target),
+        Some(Kind::Section) => render::crop_region(m, target),
+        None => None,
+    }) else {
+        return d;
+    };
+    if d.view.angle != 0.0 {
+        return d;
+    }
+    let (a, b) = (d.view.px(lo), d.view.px(hi));
+    let (plo, phi) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+    let mut out = Drawing::new(d.view);
+    for (((prim, owner), part), pen) in d.prims.into_iter().zip(d.owners).zip(d.parts).zip(d.pens) {
+        for piece in prim.cropped(plo, phi) {
+            out.prims.push(piece);
+            out.owners.push(owner);
+            out.parts.push(part);
+            out.pens.push(pen);
+        }
+    }
+    out
+}
+
+/// A section's picture in one colour: its ink, as dark as each pixel was, and clear where it showed paper.
+fn tint(p: &Image, ink: Rgb) -> Picture {
+    let mut rgba = Vec::with_capacity(p.rgba.len());
+    for px in p.rgba.as_chunks::<4>().0 {
+        let dark = 255 - px[0].min(px[1]).min(px[2]);
+        // What is all but paper is paper: the faint shading of surfaces would wash the whole picture over.
+        let alpha = if dark < 24 { 0 } else { dark.saturating_add(dark / 2).max(96) };
+        rgba.extend_from_slice(&[ink.0, ink.1, ink.2, alpha]);
+    }
+    Picture { width: p.width, height: p.height, rgba }
+}
+
+/// Picture `p`, drawn square to its axes over a square centred on `view`, turned `turn` degrees counter-clockwise about its
+/// middle and cut to `view`: each of the view's pixels takes the one it came from.
+fn turned(p: &Picture, turn: f64, view: View) -> ((f32, f32), Picture) {
+    let (w, h) = (view.width.min(MAX_SIDE), view.height.min(MAX_SIDE));
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (mid_v, mid_p) = ((f64::from(w) / 2.0, f64::from(h) / 2.0), (f64::from(p.width) / 2.0, f64::from(p.height) / 2.0));
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = (f64::from(x) + 0.5 - mid_v.0, f64::from(y) + 0.5 - mid_v.1);
+            // The inverse of the turn on screen.
+            let (sx, sy) = (dx * cos - dy * sin + mid_p.0, dx * sin + dy * cos + mid_p.1);
+            if sx < 0.0 || sy < 0.0 || sx >= f64::from(p.width) || sy >= f64::from(p.height) {
+                continue;
+            }
+            let from = (sy as usize * p.width as usize + sx as usize) * 4;
+            let to = (y as usize * w as usize + x as usize) * 4;
+            if let (Some(src), Some(dst)) = (p.rgba.get(from..from + 4), rgba.get_mut(to..to + 4)) {
+                dst.copy_from_slice(src);
+            }
+        }
+    }
+    ((0.0, 0.0), Picture { width: w, height: h, rgba })
+}
+
+/// Why `u`, held by view `target`, can't be: a view that can't hold one, a view that isn't one to show, itself, a colour or a
+/// place that isn't a number or lies out of reach.
+pub fn check(m: &Model, target: Id, u: &Underlay) -> Result<(), String> {
+    let name = m.view_name(target).unwrap_or_default().to_string();
+    if !u.offset.is_finite() || u.offset.0.abs() > MAX_COORD || u.offset.1.abs() > MAX_COORD {
+        return Err(format!("view `{name}`: its underlay's offset is out of reach (within {MAX_COORD} mm each way)"));
+    }
+    if !u.angle.is_finite() {
+        return Err(format!("view `{name}`: its underlay's angle isn't a number"));
+    }
+    if let Some(source) = m.elements.id(u.view) {
+        if source == target {
+            return Err(format!("view `{name}` can't be its own underlay"));
+        }
+        if kind(m, source).is_none() {
+            return Err(format!("view `{name}`: its underlay, {source}, isn't a plan, a section or an elevation"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+mod text_carrier_tests {
     use super::*;
-    use crate::dxf::drawing::{Drawing, Layer, Shape};
-    use std::sync::Arc;
-
-    /// A model with one underlay, of one shape, where `at` and turned `angle`.
-    fn with(shape: Shape, at: P2, angle: f64) -> (Model, Underlay) {
-        let mut m = Model::new("Test");
-        let drawing = Drawing { layers: vec![Layer { name: "MURI".into(), shapes: vec![shape] }], scale: 1.0, ..Drawing::default() };
-        m.drawings.insert("flat.dxf".into(), Arc::new(drawing));
-        let u = Underlay { name: "Survey".into(), path: "flat.dxf".into(), at, angle, scale: 1.0, ..Underlay::default() };
-        (m, u)
-    }
 
     #[test]
-    fn a_drawing_stands_where_the_underlay_does_and_turns_with_it() {
-        let line = Shape::Line([P2(0.0, 0.0), P2(1000.0, 0.0)]);
-        let (m, u) = with(line.clone(), P2(500.0, 200.0), 0.0);
-        assert_eq!(lines(&m, &u), vec![(vec![P2(500.0, 200.0), P2(1500.0, 200.0)], false)]);
-        // A quarter turn takes the line north; the underlay's own point stays where it is.
-        let (m, u) = with(line, P2(0.0, 0.0), 90.0);
-        let [(points, _)] = &lines(&m, &u)[..] else { panic!() };
-        assert_eq!(points[0], P2(0.0, 0.0));
-        assert!((points[1].0).abs() < 1e-9 && (points[1].1 - 1000.0).abs() < 1e-9, "{:?}", points[1]);
-    }
-
-    #[test]
-    fn an_arc_becomes_the_line_through_the_points_along_it() {
-        let (m, u) = with(Shape::Arc { at: P2(0.0, 0.0), radius: 1000.0, from: 0.0, to: 90.0 }, P2(0.0, 0.0), 0.0);
-        let [(points, closed)] = &lines(&m, &u)[..] else { panic!() };
-        assert!(!closed && points.len() == 19, "{} points for a quarter at 5°", points.len());
-        assert!((points[0].0 - 1000.0).abs() < 1e-9 && (points[18].1 - 1000.0).abs() < 1e-9, "{:?}", points);
-        // Every point is on the circle.
-        assert!(points.iter().all(|p| (p.0.hypot(p.1) - 1000.0).abs() < 1e-9));
-    }
-
-    #[test]
-    fn a_hidden_layer_draws_nothing_and_a_drawing_that_is_not_loaded_draws_nothing_either() {
-        let (m, mut u) = with(Shape::Line([P2(0.0, 0.0), P2(1.0, 0.0)]), P2(0.0, 0.0), 0.0);
-        u.hidden = vec!["MURI".into()];
-        assert!(lines(&m, &u).is_empty());
-        u.hidden.clear();
-        u.path = "elsewhere.dxf".into();
-        assert!(lines(&m, &u).is_empty(), "a file that was never read draws nothing");
-    }
-
-    #[test]
-    fn a_circle_closes_on_itself() {
-        let (m, u) = with(Shape::Arc { at: P2(0.0, 0.0), radius: 500.0, from: 0.0, to: 360.0 }, P2(0.0, 0.0), 0.0);
-        let [(points, _)] = &lines(&m, &u)[..] else { panic!() };
-        assert_eq!(points.len(), 73, "a circle at 5°");
-        assert!((points[0].0 - points[72].0).abs() < 1e-9 && (points[0].1 - points[72].1).abs() < 1e-9);
-        assert_eq!(extent(&m, &u).map(|[lo, hi]| (lo.0.round(), hi.0.round())), Some((-500.0, 500.0)));
+    fn text_carrier_underlay_keeps_paint_and_hides_annotation() {
+        let m = crate::engine::Session::new().model;
+        let view = View { scale: 1.0, cx: 0.0, cy: 0.0, width: 200, height: 100, angle: 0.0 };
+        let layout = crate::text::layout(&crate::text::TextType::default(), "Notes", &[]);
+        let make = |wrapped: bool| {
+            let mut d = Drawing::new(view);
+            render::lettering(
+                &mut d,
+                &layout,
+                render::NoteFrame { at: (10.0, 10.0), k: 5.0, angle: 0.2 },
+                Rgb(COLOR[0], COLOR[1], COLOR[2]),
+            );
+            if !wrapped {
+                d.prims = d.prims.iter().flat_map(Prim::paint).cloned().collect();
+                d.parts = vec![Part::Text; d.prims.len()];
+                d.owners = vec![None; d.prims.len()];
+            }
+            d
+        };
+        let mut u = Underlay { fills: false, hide_annotation: false, ..Underlay::of(m.guid(100000)) };
+        assert_eq!(render::svg(&restyle(&m, &u, make(true), view)), render::svg(&restyle(&m, &u, make(false), view)));
+        u.hide_annotation = true;
+        assert!(restyle(&m, &u, make(true), view).prims.is_empty());
     }
 }

@@ -74,7 +74,7 @@ fn drawing_with_a_rose() -> std::path::PathBuf {
 fn the_sun_panel_reads_true_north_off_the_drawings_compass_rose() {
     let mut h = bimcraft(BOX);
     let path = drawing_with_a_rose();
-    h.state_mut().run("underlay", serde_json::json!({"path": path.to_string_lossy()})).expect("it links");
+    h.state_mut().run("cad_underlay", serde_json::json!({"path": path.to_string_lossy()})).expect("it links");
     shortcut(&mut h, "3D");
     press(&mut h, "Sun and Shadows");
     assert_eq!(bimcraft_core::sun::true_north(&h.state().session.model), 0.0);

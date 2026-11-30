@@ -113,13 +113,13 @@ fn a_plan_views_properties_name_its_level_and_a_dependents_name_its_parent() {
     let mut h = app(HOUSE);
     shortcut(&mut h, "DP");
     assert!(h.query_by_label("View Name").is_some());
-    assert!(h.query_by_label("Cut Plane").is_some(), "an independent view has its own range");
+    assert!(h.query_by_label("Edit View Range").is_some(), "an independent view has its own range");
     press(&mut h, "View");
     press(&mut h, "Duplicate View");
     press(&mut h, "Duplicate as Dependent");
     h.run();
     assert!(h.query_by_label("Parent View").is_some());
-    assert!(h.query_by_label("Cut Plane").is_none(), "a dependent follows its parent's range");
+    assert!(h.query_by_label("Edit View Range").is_none(), "a dependent follows its parent's range");
     // Visibility/Graphics is its parent's to open.
     let vg = h.get_by_label("Visibility/Graphics");
     assert!(vg.accesskit_node().is_disabled());
@@ -163,7 +163,7 @@ fn a_wall_drawn_over_a_scan_snaps_to_where_the_plan_cuts_it_unless_manage_snaps_
     let face: String =
         (0..=100).flat_map(|i| (0..=50).map(move |k| format!("{} -1 {}\n", 2.0 + f64::from(i) * 0.04, f64::from(k) * 0.04))).collect();
     std::fs::write(&path, face).unwrap();
-    let mut h = app(&format!("{HOUSE}\npoint_cloud {}", json!({"path": path, "origin": "file"})));
+    let mut h = wide(&format!("{HOUSE}\npoint_cloud {}", json!({"path": path, "origin": "file"})));
     tool(&mut h, "Wall");
     let f = hover(&mut h, P2(4010.0, -970.0)).unwrap();
     assert_eq!((f.kind, f.at), (Kind::Point, P2(4000.0, -1000.0)));

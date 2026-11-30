@@ -58,7 +58,7 @@ fn walls(s: &Session) -> Vec<&Wall> {
 /// A session with the drawing under its lowest level.
 fn linked(lines: &[(String, [f64; 4])]) -> Session {
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": drawing(lines)})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": drawing(lines)})).expect("it comes in");
     s
 }
 
@@ -70,7 +70,7 @@ fn linked_with_blocks(lines: &[(String, [f64; 4])], blocks: &str, puts: &str) ->
         text.replace("0\nSECTION\n2\nENTITIES\n", &format!("0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n{puts}"));
     std::fs::write(&path, with).expect("the drawing again");
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": path})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": path})).expect("it comes in");
     s
 }
 
@@ -169,7 +169,7 @@ fn the_rooms_of_a_part_take_their_names_from_the_drawing_wherever_the_drawing_st
     );
     std::fs::write(&path, with).expect("the drawing again");
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": path})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": path})).expect("it comes in");
     let upper = levels(&s)[1];
     let parts = json!([
         {"name": "Ground", "kind": "plan", "region": [[-1000, -1000], [9000, 7000]]},
@@ -356,7 +356,7 @@ fn a_drawing_in_metres_that_says_millimetres_finds_no_walls_and_says_how_long_it
     assert_eq!(out["longest"], json!(8.0), "and the longest is 8 mm, which is the drawing's units speaking");
     // Told the scale, the same drawing is the same room.
     let mut s = Session::new();
-    run(&mut s, "underlay", json!({"path": drawing(&small), "scale": 1000})).expect("it comes in");
+    run(&mut s, "cad_underlay", json!({"path": drawing(&small), "scale": 1000})).expect("it comes in");
     assert_eq!(run(&mut s, "trace_walls", json!({})).expect("it traces")["walls"], json!(4));
 }
 
@@ -366,7 +366,7 @@ fn with_no_drawing_under_the_plan_it_says_so_and_with_several_it_asks_which() {
     let err = run(&mut s, "trace_walls", json!({})).expect_err("nothing to trace");
     assert!(err.contains("Link CAD"), "{err}");
     let mut s = linked(&room("MURI", [0.0, 0.0, 8000.0, 6000.0], 300.0));
-    run(&mut s, "underlay", json!({"path": drawing(&room("ALTRO", [0.0, 0.0, 8000.0, 6000.0], 300.0)), "name": "Due"}))
+    run(&mut s, "cad_underlay", json!({"path": drawing(&room("ALTRO", [0.0, 0.0, 8000.0, 6000.0], 300.0)), "name": "Due"}))
         .expect("a second one");
     let err = run(&mut s, "trace_walls", json!({})).expect_err("which of the two?");
     assert!(err.contains("Due") && err.contains("underlay"), "{err}");

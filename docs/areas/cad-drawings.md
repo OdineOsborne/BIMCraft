@@ -21,7 +21,7 @@ can limit its memory.
 
 The applications hand the converter to the session (`Session::dwg`), as the desktop hands it the Revit reader: the core
 never depends on `bimcraft-dwg`, and a build made `--no-default-features` refuses a DWG by name instead of converting
-it. So `dxf` and `underlay` take a `.dwg` wherever they take a `.dxf`, and `converted` is what the DWG reader said it
+it. So `dxf` and `cad_underlay` take a `.dwg` wherever they take a `.dxf`, and `converted` is what the DWG reader said it
 could not read.
 
 **What it reads.** `LINE`, `LWPOLYLINE`, `POLYLINE` with the `VERTEX` entities that follow it to its `SEQEND`, `ARC` and
@@ -199,7 +199,7 @@ DWG (`Session::dwg`, `crates/dwg`): the file picker offers both, and a DWG becom
 is asked for before anything comes in, and only when there is a reason to ask: Link CAD reads the file first with the
 `dxf` command, which changes nothing, and where that comes back with `measures.scale_says` — the drawing measuring
 on itself and saying it is not in the units its file declares — a small window says both numbers and offers
-either. Whichever is pressed brings the drawing in with one `underlay` command, so one undo step takes it back out,
+either. Whichever is pressed brings the drawing in with one `cad_underlay` command, so one undo step takes it back out,
 and Cancel brings in nothing. Where the drawing's measurements hold up, or it has none, nothing is asked and it comes
 in as the file says. This is why the scale is a question and not a correction: a drawing that comes in a hand's width
 across is unusable, and a scale changed behind the user's back is worse.
@@ -210,7 +210,7 @@ A survey is drawn in layers that say what each line is of the project's history 
 `Progetto` — and in Italy also in the colours a drawing is read with, yellow for what comes down and red for what goes
 up, with the layers often named after them. That is the phase information, written by hand by whoever drew it, and it
 is read rather than guessed at: `underlay::says` gives a layer's status from its own name, `read_phases` turns that into
-the pair an element holds (the phase a thing is built in, the one it is taken down in), and the `underlay` command fills
+the pair an element holds (the phase a thing is built in, the one it is taken down in), and the `cad_underlay` command fills
 it in unless the caller says otherwise — what it read comes back in `phases`, to be corrected.
 
 A long word is looked for inside a name, because `demolizioni` and `da demolire` are one word to a reader. A short one

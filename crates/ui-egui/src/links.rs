@@ -117,7 +117,7 @@ impl BimApp {
         if let Some(scale) = scale {
             p["scale"] = json!(scale);
         }
-        let Some(r) = self.run("underlay", p) else { return };
+        let Some(r) = self.run("cad_underlay", p) else { return };
         let (shapes, name) = (r["shapes"].as_u64().unwrap_or(0).to_string(), r["name"].as_str().unwrap_or_default().to_string());
         let mut text = tf("{} shapes came in from {}.", &[&shapes, &name]);
         if let Some(left) = r["left_out"].as_array().filter(|l| !l.is_empty()) {

@@ -42,7 +42,7 @@ pub(crate) fn import(cx: &mut Import, f: &Facts, g: &Gathered) {
             let quarter = (angle / 90.0 - (angle / 90.0).round()).abs() < 1e-6;
             let (width, depth, at, angle) = match placed.filter(|_| !quarter) {
                 Some(t) => {
-                    let sym = symbol_of(r, &symbols, g, OST_STRUCTURAL_FOUNDATION)
+                    let sym = symbol_of(r, &symbols, g, OST_STRUCTURAL_FOUNDATION, f.release)
                         .and_then(|(id, _)| f.symbol_boxes.get(&id))
                         .ok_or("it is turned and its family symbol's size is not known")?;
                     (mm(sym[3] - sym[0]), mm(sym[4] - sym[1]), point(t.origin[0], t.origin[1]), micron(angle))
@@ -54,7 +54,7 @@ pub(crate) fn import(cx: &mut Import, f: &Facts, g: &Gathered) {
                     0.0,
                 ),
             };
-            let name = symbol_name(r, &symbols, g, OST_STRUCTURAL_FOUNDATION).unwrap_or_else(|| "Imported footing".to_string());
+            let name = symbol_name(r, &symbols, g, OST_STRUCTURAL_FOUNDATION, f.release).unwrap_or_else(|| "Imported footing".to_string());
             let type_name = kind(
                 &mut cx.model.types.footing,
                 &name,

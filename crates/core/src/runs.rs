@@ -276,7 +276,7 @@ fn run_arm_at(g: &Geom, s: f64, forward: bool, mine: bool) -> walls::Arm {
     walls::Arm { mine, way, ccw, cw, centre: p, thick: g.width, ..Default::default() }
 }
 
-/// A wall's arm at `s` mm along its line, as [`walls::arm`] makes one at an end: left of its way first.
+/// A wall's arm at `s` mm along its line, as [`walls::arm_at`] makes one at an end: left of its way first.
 fn wall_arm_at(m: &Model, w: &Wall, s: f64, forward: bool, mine: bool) -> walls::Arm {
     let axis = Axis::of(w);
     let (ext, int) = walls::faces(m, w);
@@ -322,19 +322,17 @@ fn arms(m: &Model, id: Id, at_end: bool, g: &Geom, index: Option<&walls::Index>)
     let (lo, hi) = g.z_span();
     // The runs near the node: through the tile index when there is one, else every run, kept only those whose
     // bodies reach within half a width of the node.
-    let near: Vec<(Id, &Element)> = match index {
-        Some(index) => index.runs_near(node, lo, hi).into_iter().filter_map(|oid| Some((oid, m.elements.get(oid)?))).collect(),
-        None => m
-            .elements
-            .iter()
-            .filter(|(oid, oe)| **oid != id && oe.run().is_some())
-            .filter_map(|(oid, oe)| {
-                let og = m.run_geom(oe)?;
-                let (a, b) = (P2(og.a[0], og.a[1]), P2(og.b[0], og.b[1]));
-                (geom::dist_to_segment(node, a, b) <= og.width / 2.0 + TOL).then_some((*oid, oe))
-            })
-            .collect(),
+    // Without one, the model's own, kept with it: scanning every element for each end made a plan of a tower's runs
+    // O(n²), minutes on the interface's thread.
+    let kept;
+    let index = match index {
+        Some(index) => index,
+        None => {
+            kept = m.wall_index();
+            &*kept
+        }
     };
+    let near: Vec<(Id, &Element)> = index.runs_near(node, lo, hi).into_iter().filter_map(|oid| Some((oid, m.elements.get(oid)?))).collect();
     for &(other, o) in &near {
         if other == id {
             continue;
@@ -719,7 +717,7 @@ mod tests {
     }
 
     fn rect(width: f64, depth: f64) -> RunType {
-        RunType { width, depth, round: false, material: String::new(), profile: None }
+        RunType { width, depth, round: false, material: String::new(), profile: None, clear_section: None }
     }
 
     fn volume(tris: &[[P3; 3]]) -> f64 {
@@ -793,7 +791,7 @@ mod tests {
     #[test]
     fn a_round_run_is_a_closed_tube_turned_out() {
         let (m, level) = model();
-        let round = RunType { width: 200.0, depth: 200.0, round: true, material: String::new(), profile: None };
+        let round = RunType { width: 200.0, depth: 200.0, round: true, material: String::new(), profile: None, clear_section: None };
         // From a point off the origin, where a cap turned the wrong way doesn't cancel in the volume.
         let from = P2(1000.0, -2000.0);
         for (by, end_offset) in

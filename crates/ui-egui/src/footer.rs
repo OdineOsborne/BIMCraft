@@ -398,6 +398,7 @@ impl BimApp {
                             if small_button(ui, Icon::Sun, "Sun and Shadows", self.sun.open, tip).clicked() {
                                 self.toggle_sun_panel();
                             }
+                            self.fly_button(ui);
                             ui.separator();
                         }
                         _ => {}
