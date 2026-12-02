@@ -2269,6 +2269,45 @@ fn a_click_made_on_the_move_in_3d_picks_what_was_under_the_press_and_leaves_the_
 }
 
 #[test]
+fn in_3d_the_right_button_dragged_orbits_as_an_ordinary_mouse_does_and_clicked_is_still_the_menu() {
+    let mut h = app(BOX);
+    press(&mut h, "Default 3D View");
+    let cam = |h: &Harness<BimApp>| h.state().orbit.camera.unwrap();
+    let (start, mid) = (cam(&h), h.state().orbit.rect.center());
+    // Dragged 100 px to the right, the right button turns the model 40°, as Shift and the middle button do.
+    drag_screen(&mut h, mid, mid + vec2(100.0, 0.0), PointerButton::Secondary);
+    let turned = cam(&h);
+    assert!((turned.azimuth - (start.azimuth - 40.0)).abs() < 0.5 && turned.elevation == start.elevation, "{turned:?}");
+    drag_screen(&mut h, mid, mid + vec2(0.0, 50.0), PointerButton::Secondary);
+    assert!(cam(&h).elevation > turned.elevation + 15.0, "dragging down looks from higher up: {:?}", cam(&h));
+    // Pressed and let go where it went down, it is a click: the view stays and the menu opens.
+    let before = cam(&h);
+    drag_screen(&mut h, mid, mid, PointerButton::Secondary);
+    assert_eq!(cam(&h), before, "a click turns nothing");
+    assert!(h.query_by_label("Zoom to Fit").is_some() || h.query_by_role(Role::MenuItem).is_some(), "the menu is open");
+}
+
+#[test]
+fn the_categories_menu_under_a_view_hides_a_category_from_it_and_brings_it_back() {
+    let mut h = app(&format!("{BOX}\nceiling {{\"point\": [4000, 3000], \"offset\": 2600}}"));
+    press(&mut h, "Default 3D View");
+    let hidden = |h: &Harness<BimApp>| h.state().graphics_shown().hides("ceiling");
+    assert!(!hidden(&h), "the ceiling is drawn");
+    press(&mut h, "Categories");
+    pick(&mut h, Role::CheckBox, "Ceilings");
+    assert!(hidden(&h), "taken out of the 3D view, to see the rooms under it");
+    press(&mut h, "Categories");
+    pick(&mut h, Role::CheckBox, "Ceilings");
+    assert!(!hidden(&h), "and back again");
+    // Each click is one undo step of the project's, as Visibility/Graphics' box is.
+    press(&mut h, "Categories");
+    pick(&mut h, Role::CheckBox, "Ceilings");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert!(!hidden(&h), "undone");
+}
+
+#[test]
 fn in_3d_a_primary_drag_boxes_shift_and_the_middle_button_orbit_the_middle_button_pans_and_the_wheel_zooms() {
     let mut h = app(BOX);
     press(&mut h, "Default 3D View");

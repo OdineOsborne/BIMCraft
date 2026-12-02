@@ -476,6 +476,31 @@ fn a_room_takes_the_name_the_survey_writes_in_it() {
 }
 
 #[test]
+fn a_room_is_named_by_what_the_survey_calls_it_and_not_by_what_it_measures_or_a_door_size() {
+    // The permesso di costruire's way: the name and the area in the same lettering, the area written nearer the
+    // middle of the room, and the sizes of a window (105, 155) written beside it as numbers alone.
+    let text = |x: f64, y: f64, said: &str| format!("0\nTEXT\n8\nTESTO\n1\n{said}\n10\n{x}\n20\n{y}\n40\n200\n");
+    let walls = room("MURI", [0.0, 0.0, 6000.0, 5000.0], 300.0);
+    let words: String =
+        [text(2600.0, 3200.0, "Camera 2"), text(2600.0, 2600.0, "mq. 11.66"), text(2900.0, 2400.0, "105"), text(3200.0, 2400.0, "155")]
+            .concat();
+    let mut s = linked_with_blocks(&walls, "", &words);
+    run(&mut s, "trace_walls", json!({})).expect("it traces");
+    run(&mut s, "place_rooms", json!({})).expect("it places");
+    let rooms = ids(&s, "room");
+    let Some(Element::Room(r)) = s.model.elements.get(rooms[0]) else { panic!("a room") };
+    assert_eq!(r.name, "Camera 2", "an area with its unit is what the room measures, not what it is called");
+    // Where the survey writes nothing but what the room measures, it is the project's own word for a room.
+    let words: String = [text(2600.0, 2600.0, "mq.3.79"), text(2600.0, 2000.0, "20,68 M2")].concat();
+    let mut s = linked_with_blocks(&walls, "", &words);
+    run(&mut s, "trace_walls", json!({})).expect("it traces");
+    run(&mut s, "place_rooms", json!({})).expect("it places");
+    let rooms = ids(&s, "room");
+    let Some(Element::Room(r)) = s.model.elements.get(rooms[0]) else { panic!("a room") };
+    assert_eq!(r.name, s.model.language.word("Room"));
+}
+
+#[test]
 fn a_preview_says_where_the_openings_are_and_builds_none_of_them() {
     let mut s = linked(&doorway());
     let out = run(&mut s, "trace_walls", json!({"preview": true})).expect("it looks");

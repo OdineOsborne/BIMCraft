@@ -580,10 +580,19 @@ worth having is how much is drawn at it — a floor runs the width of the buildi
 of a window — so they come back most-drawn first, at most sixteen of them, and the datum from the marks turns each
 into a height.
 
-On the permesso di costruire's SEZIONE A-A the most-drawn line is at **69.81 m with 11.8 m of line**, which is the
-ground floor; the marks written on the same section say **69.85**. Two readings that share nothing but the drawing
-agree to four centimetres. Above it a cluster at 72.5–72.96 is the eaves, which makes the storey about 3.15 m, and
-nothing in the drawing writes that number anywhere.
+A mark is read where its triangle points, not where its figure is written (`Mark::on`, `pointed_at`): a survey writes
+the figure a line of lettering or two above the line it measures and draws a small triangle under it, its point on that
+line, and the figure's own place is 306 mm above it on the permesso di costruire. Read from the figures, every mark is
+off by the same 306 mm, so they agree with one another and put the whole drawing 30 cm low, which the check cannot
+see: the floor inside, which the section marks **70.10**, was read at 69.81, and set beside the porch's 69.85 it looked
+like four centimetres of agreement. The triangle is two sloping sides meeting at a point, their other ends level with
+each other on either side of it (the right way up or upside down), found within three times the lettering round the
+figure; a mark drawn with none is read where it is written, as before, and its `out` says so if it disagrees.
+
+On the permesso di costruire's SEZIONE A-A the three marks point at the ground (69.70), the porch slab (69.85) and the
+floor inside (70.10), and the most-drawn line, 7.7 m of it, is that floor. Above it two lines run the width of the
+rooms, at 3000 and 3150 mm: the underside and the top of the false ceiling, which the section dimensions `300` and
+which [`cad_storey`](#how-high-the-storey-stands) reads as the top of the walls.
 
 It also shows where the region has to be tight. Asked for a region 17 m tall around that section, `courses` came
 back with lines at 80 m: the view above it, whose own marks were outside the region, so the marks agreed with one
@@ -1017,7 +1026,10 @@ standing in the area (above), the name is the one written nearest the middle of 
 Nearest the middle and not the biggest, because a survey writes more in a room than its name: on the one this was
 written against the big room holds `Soggiorno/Cucina` across the middle of it and a surveyor's single `K` in a corner,
 both the same size, and `Camera 1`, `Camera 2` and two `Bagno` fall where they should. What it costs is a note written
-across the middle of a room, which would be taken for its name. A room an area holds nothing written in takes the
+across the middle of a room, which would be taken for its name. What the room measures is never its name
+(`cad_underlay::names_a_room`): a figure written with nothing but a unit (`mq. 11.66`, `20,68 M2`) or a number alone
+(a window's `105`, a door's `210`) is passed over. The permesso di costruire writes a room's area in the same lettering
+as its name and nearer the middle, and three of its five rooms came out called `mq. 11.66` before it was. A room an area holds nothing written in takes the
 project's own word for a room, and a `name` the caller gives is the name of every room it places, whatever the drawing
 says.
 

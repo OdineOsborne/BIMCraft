@@ -160,6 +160,50 @@ fn the_heights_an_elevation_writes_are_read_and_held_against_one_another() {
 }
 
 #[test]
+fn a_height_is_read_where_its_triangle_points_and_not_where_its_figure_is_written() {
+    // The permesso di costruire's SEZIONE A-A: each height is a figure 200 tall written 306 mm over the line it
+    // measures, with a triangle under it, 350 wide and 200 tall, whose point is on that line. The ground at 69.70
+    // is drawn at y 0, the porch at 69.85 at 150 and the floor inside at 70.10 at 400.
+    let figure = |x: f64, y: f64, says: &str| format!("0\nTEXT\n8\nQUOTE\n10\n{x}\n20\n{y}\n40\n200\n1\n{says}\n");
+    let line = |[x0, y0, x1, y1]: [f64; 4]| format!("0\nLINE\n8\nQUOTE\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for (x, y, says) in [(0.0, 0.0, "69.70"), (2000.0, 150.0, "69.85"), (4000.0, 400.0, "70.10")] {
+        let (tip, top) = ((x + 386.0, y), y + 200.0);
+        text.push_str(&figure(x, y + 306.0, says));
+        for side in [[tip.0 - 175.0, top, tip.0, tip.1], [tip.0, tip.1, tip.0 + 175.0, top], [tip.0 - 175.0, top, tip.0 + 175.0, top]] {
+            text.push_str(&line(side));
+        }
+    }
+    // A mark with no triangle under it is read where it is written, as before: here 306 over the line at 1000.
+    text.push_str(&figure(6000.0, 1306.0, "70.70"));
+    text.push_str("0\nENDSEC\n0\nEOF\n");
+    let dir = std::env::temp_dir().join(format!("bimcraft-triangles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("sezione.dxf");
+    std::fs::write(&path, text).unwrap();
+    let mut s = Session::new();
+    run(&mut s, "cad_underlay", json!({"path": path.to_string_lossy()})).expect("it comes in");
+    let u = s
+        .model
+        .elements
+        .values()
+        .find_map(|e| match e {
+            Element::Underlay(u) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("the drawing");
+    let whole = [P2(-10_000.0, -10_000.0), P2(10_000.0, 10_000.0)];
+    let read = crate::cad_underlay::heights(&s.model, &u, whole);
+    assert_eq!(read.datum, Some(69_700.0), "the ground at 69.70 is the line at y 0: {read:?}");
+    let on: Vec<Option<P2>> = read.marks.iter().map(|mark| mark.on).collect();
+    assert_eq!(on, vec![Some(P2(386.0, 0.0)), Some(P2(2386.0, 150.0)), Some(P2(4386.0, 400.0)), None], "{read:?}");
+    // The three that point agree to the millimetre; the one with nothing to say where its line is, read where its
+    // figure is written, 306 over that line, is said to be out by as much.
+    assert!(read.marks[..3].iter().all(|mark| mark.out < 1e-6), "{read:?}");
+    assert!((read.marks[3].out - 306.0).abs() < 1e-6, "{read:?}");
+}
+
+#[test]
 fn the_heights_a_section_draws_lines_across_at_are_read_with_how_much_is_drawn_at_each() {
     // A section: the ground, a floor 2.7 m up and the one above it, each drawn right across; a window sill a metre
     // of line long; a tick too short to be a height of its own; and a roof's pitch, which is level nowhere.

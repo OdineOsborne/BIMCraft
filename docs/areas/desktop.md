@@ -127,6 +127,12 @@ egui's own fonts have no hanzi, so the window in Chinese needs a font the system
 language is Chinese. Where there is none, `set_lang` leaves the language as it was and the status says why, and a settings file that says
 Chinese on such a machine starts the window in English. The app holds the finder (`font_finder`) so a test can say there is none.
 
+The view control bar's **Categories** menu (`BimApp::category_switches`, an eye like the bar's other switches, so the bar
+still fits the least window) has a check box for each category the project has
+something of, which hides it from the view or shows it again through the `graphics` command, as Visibility/Graphics' own box does:
+one undo step a click, kept by the view and saved with the project, greyed out where a view template sets the categories. A 3D view
+shows its rooms only where asked, so their box starts clear there.
+
 What a view hides or reveals for now (Temporary Hide/Isolate, Reveal Hidden Elements; `footer.rs`) is the window's, per `Sheet`, never the
 project's: the plan, the section and the 3D view draw `BimApp::view_model`, a copy of the model whose view graphics went through the `graphics`
 command on a scratch `Session`, made once for each model and each setting. A tool that needs the view's real model (select all, commands)
@@ -274,7 +280,8 @@ finished (`Canvas::quick`, `BimApp::finish_drag`: grips, crop regions, a sheet's
 that drag's start replaced comes back (`BimApp::grab`) for the click to pick from. A slower press is the drag it is. In the 3D view
 a captured window or wall placement drag commits even when quick; another quick press is a click, and a camera the hand turned
 meanwhile goes back (`Orbit::before`). There, as in Revit, Shift and the middle button orbit, round the point under the pointer,
-and the middle button alone pans. Alt (Option on a Mac) and the primary button are the middle button, which a Mac's trackpad and
+and the middle button alone pans. The right button dragged orbits too, as an ordinary mouse's does in most modelers, with no key
+held; pressed and let go without moving it is a click, and opens the menu. Alt (Option on a Mac) and the primary button are the middle button, which a Mac's trackpad and
 mouse don't have (`Orbit::navigate`, issue 459). A primary drag alone never moves the camera: in Modify an uncaptured drag is a
 selection box, as in a plan, adding to the selection with Shift held (the family editor's views have no box, so there it still orbits, `Orbit::hand_orbits`); it takes levels by what of
 them is drawn, the far edges of each plane and its head (`Orbit::select`, drawn by `canvas::box_shapes`), which picks what `Scene::in_box` finds: from the left what lies wholly

@@ -1,6 +1,6 @@
 //! The 3D view: the core's picture of the model (`view3d::Scene`), orbited, panned and zoomed as
-//! in Revit. Shift and the middle button orbit, round the point under the pointer where the drag began; the middle button
-//! pans; the wheel zooms toward the point under the cursor. A selected window slides on its straight host,
+//! in Revit. Shift and the middle button orbit, round the point under the pointer where the drag began, and so does the right
+//! button dragged (a click of it is still the menu); the middle button pans; the wheel zooms toward the point under the cursor. A selected window slides on its straight host,
 //! with Shift holding its sill; a selected straight wall moves from its location line. Another primary drag in Modify
 //! is a selection box, as in a plan, and
 //! never turns the view (`Scene::in_box`: from the left what lies wholly inside, from the right what it touches; the sketch's
@@ -1305,8 +1305,8 @@ impl Orbit {
     }
 
     /// The hand's drag, from `cam` (zoomed already): Shift and the middle button orbit, 0.4° a point, round the point under the
-    /// pointer where the drag began (found in `scene` as [`zoom`](Self::zoom) finds it; the target, where nothing is); the
-    /// middle button alone pans. The primary button drags a selection box with `boxes`, and orbits only where
+    /// pointer where the drag began (found in `scene` as [`zoom`](Self::zoom) finds it; the target, where nothing is), and so
+    /// does the secondary button, an ordinary mouse's right one; the middle button alone pans. The primary button drags a selection box with `boxes`, and orbits only where
     /// [`hand_orbits`](Self::hand_orbits): the project's 3D view never moves the camera with it. Alt (Option on a Mac) and the
     /// primary button are the middle button, for a trackpad or a mouse that has none.
     /// A drag that a view's tool `held` this frame (a grip's) is the tool's. A drag that turns out a `quick` click puts the camera
@@ -1328,12 +1328,15 @@ impl Orbit {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let (primary, middle) = (response.dragged_by(PointerButton::Primary), response.dragged_by(PointerButton::Middle));
+            // The secondary button turns the view, as an ordinary mouse's right button does in most modelers; let go
+            // without moving, it is still a click, and opens the menu.
+            let secondary = response.dragged_by(PointerButton::Secondary);
             // A Mac's trackpad and mouse have no middle button (#459): Alt and the primary one stand in for it.
             let (primary, middle) = (primary && !input.alt, middle || (primary && input.alt));
             if primary && boxes {
                 self.select = Some(origin);
-            } else if (primary && self.hand_orbits) || middle {
-                let orbit = (primary && self.hand_orbits) || input.shift;
+            } else if (primary && self.hand_orbits) || middle || secondary {
+                let orbit = (primary && self.hand_orbits) || secondary || input.shift;
                 let pivot = orbit.then(|| self.picker.as_ref()?.surface(scene, &cam, input.px(origin))).flatten().map(|s| s.at);
                 self.drag = Some((orbit, origin, pivot));
                 self.before = Some(cam);

@@ -309,8 +309,19 @@ fn caption_words(caption: &str) -> Vec<String> {
 pub struct Mark {
     pub says: f64,
     pub at: P2,
+    /// Where its triangle points: the point of the line it measures, which is the height it says. `None` where no
+    /// triangle is drawn at it, and then it is read where it is written.
+    pub on: Option<P2>,
     /// How far out it is from where the others put it, in millimetres: 0 where they all agree.
     pub out: f64,
+}
+
+impl Mark {
+    /// The y in the project that stands at the height the mark says: where its triangle points, or else where it is
+    /// written.
+    pub fn y(&self) -> f64 {
+        self.on.unwrap_or(self.at).1
+    }
 }
 
 /// What an elevation says about how high things are: the heights written on it, and the one number that turns the
@@ -434,33 +445,107 @@ pub fn heights(m: &Model, u: &Underlay, region: [P2; 2]) -> Heights {
     let (sin, cos) = u.angle.to_radians().sin_cos();
     let place = |p: P2| P2(u.at.0 + p.0 * cos - p.1 * sin, u.at.1 + p.0 * sin + p.1 * cos);
     let [sw, ne] = region;
+    let within = |p: P2| p.0 >= sw.0 && p.0 <= ne.0 && p.1 >= sw.1 && p.1 <= ne.1;
     let mut marks: Vec<Mark> = Vec::new();
+    // Each height written, with how wide and how tall it is written, for finding its triangle; nothing for a figure
+    // that is turned, which marks no level line.
+    let mut sizes: Vec<Option<(f64, f64)>> = Vec::new();
+    // The straight pieces drawn in the region, a triangle's sides among them.
+    let mut pieces: Vec<[P2; 2]> = Vec::new();
     for layer in drawing.layers.iter().filter(|l| !u.hidden.iter().any(|h| h == &l.name)) {
         for shape in &layer.shapes {
-            let crate::dxf::drawing::Shape::Words { at, text, .. } = shape else { continue };
-            let at = place(*at);
-            if at.0 < sw.0 || at.0 > ne.0 || at.1 < sw.1 || at.1 > ne.1 {
-                continue;
+            match shape {
+                crate::dxf::drawing::Shape::Words { at, text, height, angle } => {
+                    let at = place(*at);
+                    if !within(at) {
+                        continue;
+                    }
+                    if let Some(says) = height_said(text) {
+                        marks.push(Mark { says, at, on: None, out: 0.0 });
+                        let turned = (angle + u.angle).rem_euclid(360.0);
+                        let level = turned.min(360.0 - turned) < 1.0;
+                        let wide = f64::from(crate::font::width(text, *height as f32));
+                        sizes.push((level && height.is_finite() && *height > 0.0).then_some((wide, *height)));
+                    }
+                }
+                crate::dxf::drawing::Shape::Line([a, b]) => {
+                    let (a, b) = (place(*a), place(*b));
+                    if within(a) && within(b) {
+                        pieces.push([a, b]);
+                    }
+                }
+                crate::dxf::drawing::Shape::Path { points, closed } => {
+                    let placed: Vec<P2> = points.iter().map(|p| place(*p)).collect();
+                    let mut sides: Vec<[P2; 2]> = placed.windows(2).map(|w| [w[0], w[1]]).collect();
+                    if let (true, Some(last), Some(first)) = (*closed, placed.last(), placed.first()) {
+                        sides.push([*last, *first]);
+                    }
+                    pieces.extend(sides.into_iter().filter(|[a, b]| within(*a) && within(*b)));
+                }
+                _ => {}
             }
-            if let Some(says) = height_said(text) {
-                marks.push(Mark { says, at, out: 0.0 });
-            }
+        }
+    }
+    for (mark, size) in marks.iter_mut().zip(&sizes) {
+        if let Some((wide, tall)) = size {
+            mark.on = pointed_at(&pieces, mark.at, *wide, *tall);
         }
     }
     marks.sort_by(|a, b| a.says.total_cmp(&b.says));
     // Each mark puts the datum somewhere; where they agree it is theirs, and the middle one of them is taken rather
     // than the average, which one mark read wrong would drag off on its own.
-    let mut datums: Vec<f64> = marks.iter().map(|mark| mark.says * 1000.0 - mark.at.1).collect();
+    let mut datums: Vec<f64> = marks.iter().map(|mark| mark.says * 1000.0 - mark.y()).collect();
     datums.sort_by(f64::total_cmp);
     let datum = datums.get(datums.len() / 2).copied();
     let mut worst = 0.0f64;
     if let Some(datum) = datum {
         for mark in &mut marks {
-            mark.out = (mark.says * 1000.0 - mark.at.1 - datum).abs();
+            mark.out = (mark.says * 1000.0 - mark.y() - datum).abs();
             worst = worst.max(mark.out);
         }
     }
     Heights { marks, datum, worst }
+}
+
+/// How far round a height's figure its triangle is looked for, in the lettering the figure is written in. A survey
+/// draws the triangle under the figure (or over it, upside down) with its point on the line it measures: on the
+/// permesso di costruire that point is 1.5 times the lettering under the figure's foot.
+const TRIANGLE_REACH: f64 = 3.0;
+
+/// Where the triangle drawn at a height written at `at`, `wide` across and `tall` high, points: the corner where two
+/// sloping sides meet whose other ends stand level with each other, one on either side of it, which is how a level
+/// mark is drawn, the right way up or upside down. The nearest such corner to the figure, within [`TRIANGLE_REACH`]
+/// times its lettering; none where nothing like it is drawn there.
+fn pointed_at(pieces: &[[P2; 2]], at: P2, wide: f64, tall: f64) -> Option<P2> {
+    let reach = tall * TRIANGLE_REACH;
+    let (left, right, low, high) = (at.0 - reach, at.0 + wide + reach, at.1 - reach, at.1 + tall + reach);
+    let near = |p: P2| p.0 >= left && p.0 <= right && p.1 >= low && p.1 <= high;
+    // Two ends are one corner within a fiftieth of the lettering, which is the rounding of the file.
+    let same = tall / 50.0;
+    let sloping: Vec<[P2; 2]> =
+        pieces.iter().filter(|[a, b]| near(*a) && near(*b) && (a.1 - b.1).abs() > same && (a.0 - b.0).abs() > same).copied().collect();
+    let middle = P2(at.0 + wide / 2.0, at.1 + tall / 2.0);
+    let mut best: Option<(f64, P2)> = None;
+    for (i, one) in sloping.iter().enumerate() {
+        for other in sloping.iter().skip(i + 1) {
+            for (k, j) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let (tip, there) = (one[k], other[j]);
+                if tip.dist(there) > same {
+                    continue;
+                }
+                let (a, b) = (one[1 - k], other[1 - j]);
+                // The other two ends level with each other and on either side of the point.
+                if (a.1 - b.1).abs() > same || (a.0 - tip.0) * (b.0 - tip.0) >= 0.0 {
+                    continue;
+                }
+                let away = middle.dist(tip);
+                if best.is_none_or(|(d, _)| away < d) {
+                    best = Some((away, tip));
+                }
+            }
+        }
+    }
+    best.map(|(_, tip)| tip)
 }
 
 /// A height a drawing draws a line across at: in a section, a floor, a ceiling, the ground; in an elevation, the
@@ -842,6 +927,26 @@ pub fn said(m: &Model, u: &Underlay) -> Vec<(P2, f64, String)> {
         }
     }
     out
+}
+
+/// The words a survey writes a measure with and nothing else: an area's unit (`mq`, `m²`, `sqm`, `ft²`), a height's
+/// (`h`), and the few words that say which area it is (`sup. utile`, `superficie netta`). A figure written with no word
+/// but these says what a room measures, not what it is called.
+const MEASURE_WORDS: [&str; 16] =
+    ["mq", "m", "sq", "sqm", "ft", "sf", "h", "hm", "sup", "superficie", "area", "utile", "netta", "lorda", "su", "sn"];
+
+/// Whether what a survey writes inside a room can be its name. A number alone is a door's size, a room's number or a
+/// height (`105`, `2.70`), and a number written with nothing but a unit is what the room measures (`mq. 11.66`,
+/// `20,68 M2`): a survey writes those in the room beside its name, often nearer the middle and in the same lettering,
+/// so they are passed over. A word of its own, with or without a number (`Camera 2`, `Bagno`, `K`), is a name.
+pub fn names_a_room(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return false;
+    }
+    let figure = lower.chars().any(|c| c.is_ascii_digit());
+    !(figure && words.iter().all(|w| MEASURE_WORDS.contains(w)))
 }
 
 /// What a layer's own name says it is of the project's history. A survey says it in words (`Stato di fatto`,

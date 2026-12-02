@@ -278,6 +278,56 @@ impl BimApp {
         self.graphics_shown().categories.get(graphics::SCANS[0]).is_some_and(|o| o.projection.fill.is_some())
     }
 
+    /// Categories: a check box for each category the project has something of, which leaves it out of this view or brings it
+    /// back at a click, as the box beside it in Visibility/Graphics does and through the same `graphics` command (`hide` or
+    /// `show`, one undo step each): the ceilings taken out of the 3D view to see the rooms under them. A 3D view shows its rooms
+    /// only where asked, so their box starts clear there. Greyed out, and saying so, where a view template sets the categories.
+    fn category_switches(&mut self, ui: &mut Ui) {
+        let Some(view) = self.graphic_view() else { return };
+        let shown = self.graphics_shown();
+        let three_d = self.sheet == Sheet::View3D;
+        let visible = |c: &str| if three_d { shown.shows_in_3d(c) } else { !shown.hides(c) };
+        let m = Arc::clone(&self.session.model);
+        let set_by = self.controlled_by(Group::Categories);
+        let tip = msg!("Categories: show or hide each kind of element in this view, as Visibility/Graphics (VV) does, at a click");
+        // An icon, as the bar's other switches are: a labelled menu here would push the bar under the palettes of the least window.
+        let r = ui.add_enabled_ui(set_by.is_none(), |ui| small_button(ui, Icon::Visibility, "Categories", false, tip)).inner;
+        let r = match set_by {
+            Some(template) => r.on_disabled_hover_text(controlled_note(&template)),
+            None => r,
+        };
+        let mut flip: Option<(&'static str, bool)> = None;
+        Popup::menu(&r).show(|ui| {
+            ui.set_min_width(180.0);
+            // What the project has: a list of all 48 would bury the few a house is made of.
+            let had: BTreeSet<&'static str> = m.elements.values().map(|e| graphics::category_of(&m, e)).collect();
+            let mut rows: Vec<(&'static str, String)> = MODEL
+                .iter()
+                .chain(&graphics::IMPORTED)
+                .chain(&graphics::SCANS)
+                .copied()
+                .filter(|c| had.contains(c))
+                .map(|c| (c, crate::lang::category(c, true)))
+                .collect();
+            rows.sort_by_cached_key(|(_, name)| name.to_lowercase());
+            for (c, name) in rows {
+                let mut on = visible(c);
+                if ui.checkbox(&mut on, name).changed() {
+                    flip = Some((c, on));
+                }
+            }
+            ui.separator();
+            if ui.button(t("Visibility/Graphics")).clicked() {
+                self.open_graphics(0);
+                ui.close();
+            }
+        });
+        if let Some((c, on)) = flip {
+            let key = if on { "show" } else { "hide" };
+            self.run("graphics", json!({"view": view, key: [c]}));
+        }
+    }
+
     /// The Scale and Detail Level menus of a plan, a ceiling plan, a section or an elevation, `view`: what the view keeps.
     fn scale_and_detail(&mut self, ui: &mut Ui, view: &Value) {
         let now = self.graphics_shown();
@@ -405,6 +455,7 @@ impl BimApp {
                     }
                     self.renovation_menu(ui);
                     self.visibility_sets(ui);
+                    self.category_switches(ui);
                     if matches!(self.sheet, Sheet::Plan(_)) {
                         let tip = msg!(
                             "Linked 3D View: the 3D view beside this plan, cut to its level and to what it shows as it pans or changes \

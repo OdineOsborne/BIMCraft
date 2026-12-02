@@ -329,7 +329,9 @@ other_files(
          is that one number, the millimetres to add to a point in the project to get the height it stands at, and \
          `worst` and `agree` are how well the marks bear one another out: a mark far out is one read as something it \
          is not, or a drawing not drawn to its own heights, and it is said rather than averaged away. A word with no \
-         decimals is no height (a door number, a room number), and a drawing that writes none says nothing. \
+         decimals is no height (a door number, a room number), and a drawing that writes none says nothing. A mark is \
+         drawn with a triangle whose point is on the line it measures, and `on` is that point where one is drawn: the \
+         mark is read there and not where its figure is written, which is a line of lettering or two above it. \
          `courses` is the other half of what it says: the heights it draws a line across at, which is what a floor, \
          a ceiling and the ground are, the most drawn first and at most 16 of them, each with how much line is \
          drawn at it (`span`), where it stands in the project (`y`) and what `height` that is where the marks said. \
@@ -1359,7 +1361,7 @@ other_files(
         ui_msg!("Place Rooms Automatically"),
         // No shortcut: Revit gives this one none either, and `RM` belongs to Room, which places one by hand.
         &[],
-        "{level?, name?} a room in every area the walls of a level shut in that has none: the rooms of a building,          from the walls of it. An area a room stands in already is that room's and is counted in `held`, so asking          again places the rooms of the walls just built and leaves the rest alone; one too small to be anywhere a          person can be is no room and is counted in `small`, which is the sliver two walls leave between their          centre lines where one is drawn a hair off the other. Each room is `name`; where that is not said, a room          takes the name the survey under the plan writes inside it (what it writes nearest the middle of the area,          because that is where a room's name is written, and the bigger where two are as near), and the project's          own word for a room where the survey writes nothing. They are numbered from the back of the plan to the          front and from the left across, and measured          at the wall centre lines as a room is, less any island standing in it. Returns `rooms`, `ids`, `areas_m2`          and `area_m2`, all of them together",
+        "{level?, name?} a room in every area the walls of a level shut in that has none: the rooms of a building,          from the walls of it. An area a room stands in already is that room's and is counted in `held`, so asking          again places the rooms of the walls just built and leaves the rest alone; one too small to be anywhere a          person can be is no room and is counted in `small`, which is the sliver two walls leave between their          centre lines where one is drawn a hair off the other. Each room is `name`; where that is not said, a room          takes the name the survey under the plan writes inside it (what it writes nearest the middle of the area,          because that is where a room's name is written, and the bigger where two are as near; never a number alone nor an area with its unit, `mq. 11.66`), and the project's          own word for a room where the survey writes nothing. They are numbered from the back of the plan to the          front and from the left across, and measured          at the wall centre lines as a room is, less any island standing in it. Returns `rooms`, `ids`, `areas_m2`          and `area_m2`, all of them together",
         place_rooms,
     ),
     edit(
@@ -6785,6 +6787,7 @@ fn cad_heights(s: &mut Session, p: &Value) -> R {
             json!({
                 "says": mark.says,
                 "at": [hundredth(mark.at.0), hundredth(mark.at.1)],
+                "on": mark.on.map(|p| json!([hundredth(p.0), hundredth(p.1)])),
                 "out": hundredth(mark.out),
                 "above": hundredth((mark.says - lowest) * 1000.0),
             })
@@ -18455,10 +18458,12 @@ fn fill_rooms(
         // name, what the room measures, a mark of its own — the name is the one written nearest the middle of the
         // area, because that is where a room's name is written; where two are as near, the bigger of them, because
         // a name is written larger than a note. On the survey this was written against, the big room holds its
-        // name and a surveyor's single letter `K` off in the corner of it, both the same size.
+        // name and a surveyor's single letter `K` off in the corner of it, both the same size. What it measures
+        // and the sizes of its doors are no name, however near the middle they are written
+        // (`cad_underlay::names_a_room`): the permesso di costruire writes `mq. 11.66` nearer it than `Camera 2`.
         let called = said
             .iter()
-            .filter(|(p, _, _)| region.holds(*p))
+            .filter(|(p, _, text)| region.holds(*p) && crate::cad_underlay::names_a_room(text))
             .min_by(|a, b| point.dist(a.0).total_cmp(&point.dist(b.0)).then(b.1.total_cmp(&a.1)))
             .map(|(_, _, text)| text.clone());
         placing.push((*point, number, area, called.unwrap_or_else(|| plain.clone())));
