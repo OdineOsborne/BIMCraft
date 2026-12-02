@@ -2085,6 +2085,8 @@ fn solids_in_with(
                     }
                 } else if let Some(w) = m.wall(o.host)
                     && let Some(h) = walls::hole(m, w, e, o)
+                    // An opening has nothing in it: the hole is the wall's.
+                    && m.opening_type(e).and_then(|t| t.operation) != Some(crate::model::Operation::Opening)
                 {
                     let color = if matches!(e, Element::Door(_)) { DOOR } else { GLASS };
                     let tex = if matches!(e, Element::Door(_)) { 0 } else { skin(m, m.language.word("Glass")) & !TEXTURE };

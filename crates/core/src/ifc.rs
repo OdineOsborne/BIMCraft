@@ -1567,8 +1567,8 @@ fn wall_quantities(m: &Model, id: Id, wl: &crate::model::Wall) -> Vec<(&'static 
     if width > 0.0 {
         values.extend([("GrossSideArea", "AREA", gross / width / 1e6), ("NetSideArea", "AREA", net / width / 1e6)]);
     }
-    // A splayed hole cuts the wall in place of its rectangle, and takes its widening toward the room off the volume too.
-    let held = net.min((gross - m.opening_volume(id, None)).max(0.0));
+    // A splayed hole cuts the wall with its own void, which the prisms leave in: it comes off the volume too.
+    let held = (net - m.splayed_hole_volume(id)).max(0.0);
     values.extend([("GrossVolume", "VOLUME", gross / 1e9), ("NetVolume", "VOLUME", held / 1e9)]);
     values
 }
@@ -2918,6 +2918,10 @@ pub(crate) fn export_with(m: &Model, reference_rooms: bool, at: Origin, schema: 
         };
         let opening = w.add(format!("IFCOPENINGELEMENT({},$,'Opening',$,$,#{opening_at},#{shape},$,.OPENING.)", w.guid(OPENING, id)));
         w.add(format!("IFCRELVOIDSELEMENT({},$,$,$,#{wall},#{opening})", w.guid(VOIDS, id)));
+        // An opening (a *varco*) is the hole alone: nothing fills it.
+        if o.family.is_none() && t.operation == Some(Operation::Opening) {
+            continue;
+        }
         // The door or window itself: a 50 mm panel centred in the wall; of a family, its forms as a component's are,
         // closed face sets in their materials' colours, standing at the middle of the opening.
         // In a slanted wall, across it where the wall has leant to: a slanted one at each height, a vertical one halfway up.

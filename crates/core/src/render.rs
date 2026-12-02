@@ -5557,6 +5557,15 @@ fn opening(d: &mut Drawing, m: &Model, e: &Element, o: &Opening, w: &Wall, cut: 
         d.part(Part::Cut);
         return;
     }
+    // An opening (a *varco*): no leaf and no swing, at any detail; its head, over the cut, dashed across the wall at its faces.
+    if matches!(e, Element::Door(_)) && m.opening_type(e).and_then(|t| t.operation) == Some(crate::model::Operation::Opening) {
+        d.part(Part::Projection);
+        for across in [int, ext] {
+            d.dashed(&axis.points(s0, s1, across), BY_CATEGORY, INK, false);
+        }
+        d.part(Part::Cut);
+        return;
+    }
     if d.detail == Detail::Coarse {
         return;
     }

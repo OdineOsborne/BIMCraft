@@ -2181,8 +2181,9 @@ fn category_body(ed: &mut FamilyEditor, ui: &mut Ui, units: Units) {
                 if ui.selectable_label(ed.operation.is_none(), t("(none)")).clicked() {
                     ed.operation = None;
                 }
-                // A window offers no gate's operation, which the family would refuse.
-                for op in Operation::ALL.into_iter().filter(|op| ed.category != Category::Window || !op.industrial()) {
+                // A window offers no gate's operation and no bare opening, which the family would refuse.
+                let offered = |op: &Operation| ed.category != Category::Window || !(op.industrial() || *op == Operation::Opening);
+                for op in Operation::ALL.into_iter().filter(offered) {
                     if ui.selectable_label(ed.operation == Some(op), t(op.label())).clicked() {
                         ed.operation = Some(op);
                     }

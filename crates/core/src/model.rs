@@ -4372,6 +4372,8 @@ pub enum Operation {
     Sectional,
     /// A curtain winds onto a coil above the opening.
     Roller,
+    /// No leaf at all: the opening alone, its jambs and its head (Italian *varco*, Revit's wall opening). A door's only.
+    Opening,
 }
 
 /// What a door or a window can turn over: a swing door's hinge (`hand`) and the side it opens to (`facing`), a
@@ -4390,7 +4392,7 @@ impl Flips {
 }
 
 impl Operation {
-    pub const ALL: [Operation; 8] = [
+    pub const ALL: [Operation; 9] = [
         Operation::Swing,
         Operation::DoubleSwing,
         Operation::Sliding,
@@ -4399,6 +4401,7 @@ impl Operation {
         Operation::Fixed,
         Operation::Sectional,
         Operation::Roller,
+        Operation::Opening,
     ];
 
     /// Its name, as files and commands spell it.
@@ -4412,6 +4415,7 @@ impl Operation {
             Operation::Fixed => "fixed",
             Operation::Sectional => "sectional",
             Operation::Roller => "roller",
+            Operation::Opening => "opening",
         }
     }
 
@@ -4426,6 +4430,7 @@ impl Operation {
             Operation::Fixed => msg!("Fixed"),
             Operation::Sectional => msg!("Sectional"),
             Operation::Roller => msg!("Roller"),
+            Operation::Opening => msg!("Plain Opening"),
         }
     }
 
@@ -4456,6 +4461,8 @@ impl Operation {
             Operation::Fixed => ".NOTDEFINED.",
             Operation::Sectional => ".USERDEFINED.",
             Operation::Roller => ".ROLLINGUP.",
+            // An opening has no door: IFC writes none for it, and this is only said for completeness.
+            Operation::Opening => ".NOTDEFINED.",
         }
     }
 
@@ -4675,6 +4682,16 @@ impl Model {
                 .filter_map(cut)
                 .sum(),
         }
+    }
+
+    /// What the splayed holes of wall `wall` take of it, mm³: a splayed opening cuts the wall with its own void rather than
+    /// its rectangle, so the wall's prisms (`walls::prisms`) take none of it off and its net volume must.
+    pub(crate) fn splayed_hole_volume(&self, wall: Id) -> f64 {
+        self.elements
+            .values()
+            .filter(|e| matches!(e, Element::Door(o) | Element::Window(o) if self.same(o.host, wall) && o.splay.turns()))
+            .filter_map(|e| self.opening_cut_volume(e))
+            .sum()
     }
 
     /// What this project's money is: the currency of the first price list, by name, that says one, and EUR where
@@ -8040,9 +8057,9 @@ impl Model {
         }
         let volume = |openings| walls::prisms(self, id, openings).iter().map(walls::prism_volume).sum::<f64>();
         let (gross, net) = (volume(false), volume(true));
-        // A splayed hole takes more of the wall than its rectangle: its widening toward the room comes off the volume too,
-        // and not off the side, which is measured on the opening's own size.
-        let held = net.min((gross - self.opening_volume(id, None)).max(0.0));
+        // A splayed hole cuts the wall with its own void, which the prisms leave in: it comes off the volume, and not off
+        // the side, which is measured on the opening's own size.
+        let held = (net - self.splayed_hole_volume(id)).max(0.0);
         Some(Quantities { areas: Areas { net: net / thickness, openings: ((gross - net) / thickness).max(0.0) }, plan: None, volume: held })
     }
 
@@ -10164,6 +10181,11 @@ impl Model {
                 size(&format!("{cat} type `{n}` width"), t.width)?;
                 size(&format!("{cat} type `{n}` height"), t.height)?;
                 coord(&format!("{cat} type `{n}` sill"), t.sill)?;
+                if cat == "window" && t.operation == Some(Operation::Opening) {
+                    return Err(format!(
+                        "window type `{n}`: `opening` is a hole with nothing in it, which is a door type's: make it a door type"
+                    ));
+                }
                 if cat == "window"
                     && let Some(op) = t.operation.filter(|op| op.industrial())
                 {

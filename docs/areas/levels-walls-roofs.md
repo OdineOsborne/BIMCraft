@@ -498,6 +498,15 @@ and `net_volume_m3` that less what its holes take of it (`Model::opening_volume`
 through the thickness, and a splayed one's widening toward the room too (below). The net area stays the openings' own
 width by height, measured where the frame stands, whatever their splay: the fields `Volume` and `Net Volume`.
 
+## A plain opening (varco)
+
+A door type whose `operation` is `opening` (`type {category: door, operation: "opening"}`; Plain Opening, Italian *varco*,
+Revit's wall opening) is the hole through the wall and nothing else: no leaf, no swing, no frame. A plan draws its jambs, as
+any opening's, and its head over the cut dashed across the wall at both faces, at every detail level; the 3D view leaves the
+hole open; IFC writes the `IfcOpeningElement` that voids the wall and no `IfcDoor` or `IfcRelFillsElement`. A window type
+can't be one (`Model::check`): an opening with nothing in it is a door's. Trace Walls still reads every gap it finds as a
+door or a window; a gap a survey draws with no swing is made a plain opening by giving its door this type.
+
 ## A splayed opening (strombatura)
 
 A door's or a window's hole may open out toward the room, as Italian walls are built (the *strombatura* or *sguincio*,
